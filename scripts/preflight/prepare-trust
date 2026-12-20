@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Assemble public inputs for a disposable, regtest-only build. No signing.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+umask 077
+mkdir -p .codex/preflight
+input=.codex/preflight/lease.json
+out=.codex/preflight/trust
+fw=../bitaxe-esp-miner-c
+rev=2b43b3897df0148eb119d4ca836c17a270ed15b2
+[[ ! -e $out ]]
+jq -es 'length==1 and (.[0] | keys==["issuer","kid","x"] and .issuer=="isolated-regtest" and .kid=="isolated-regtest-only" and (.x|test("^[A-Za-z0-9_-]{43}$")))' "$input" >/dev/null
+temp=$(mktemp -d .codex/preflight/public.XXXXXXXX)
+trap 'rm -rf "$temp"' EXIT
+for board in 601 205; do
+    git -C "$fw" show "$rev:reference/trust/capability-$board.json" >"$temp/capability-$board.json"
+done
+git -C "$fw" show "$rev:reference/trust/trust.json" |
+    jq --slurpfile signer "$input" '.workLeaseAuthority |= (.issuer=$signer[0].issuer | .keys=[(.keys[0] | .kid=$signer[0].kid | .x=$signer[0].x)])' >"$temp/trust.json"
+bun -e 'import {parseWorkerDeploymentTrust} from "../bitaxe-turnstile-system/web/worker-deployment-trust"; parseWorkerDeploymentTrust(await Bun.file(process.argv[1]).json())' "$temp/trust.json"
+mv "$temp" "$out"
+trap - EXIT

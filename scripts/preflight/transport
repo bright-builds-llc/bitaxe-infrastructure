@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Supervised operator entry point. Only for private regtest with other clients offline.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+operation=${1:?open or close}
+[[ $operation == open || $operation == close ]] || exit 2
+# Never expose the scaled CPU pool during either transition.
+scripts/staging/operator close-all
+dir=.codex/preflight
+if [[ $operation == open ]]; then
+    mkdir -p "$dir"
+    scripts/staging/host regtest <scripts/preflight/public-lease >"$dir/live.json"
+    scripts/staging/host regtest >"$dir/jwks.json" <<'REMOTE'
+jq -ec '.authorityTrust.trustedKeys' runtime/page.json
+REMOTE
+    bun scripts/preflight/page.mjs
+fi
+{
+    printf 'operation=%s\n' "$operation"
+    if [[ $operation == open ]]; then
+        printf 'page=%s\n' "$(openssl base64 -A -in "$dir/page.json")"
+        printf 'pool=%s\n' "$(openssl base64 -A -in scripts/preflight/pool-gated.mjs)"
+    fi
+    cat scripts/preflight/transport-host
+} | scripts/staging/host regtest

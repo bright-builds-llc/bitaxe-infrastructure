@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+bun scripts/preflight/build-simulator.mjs
+scripts/staging/host regtest <<'REMOTE' | node scripts/preflight/probe.mjs
+test -f runtime/preview.active
+test "$(docker inspect -f '{{.State.Running}}' bitaxe-preview-pool)" = true
+test "$(docker inspect -f '{{.State.Running}}' bitaxe-hydrapool)" = false
+jq -nc --arg miner "$(cat runtime/miner.address)" --arg service "$(cat runtime/service.address)" '{miner:$miner,service:$service}'
+REMOTE

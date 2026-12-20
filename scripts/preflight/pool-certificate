@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Read one throwaway EC key from the parent, sign a localhost-only test certificate.
+set -euo pipefail
+
+validity=(-days 1)
+case ${1:-} in
+valid) ;;
+expired)
+    # OpenSSL 3.0 supports a negative lifetime. Newer releases require explicit dates.
+    if [[ "$(openssl x509 -help 2>&1)" == *-not_after* ]]; then
+        validity=(-not_before 20200101000000Z -not_after 20200102000000Z)
+    else
+        validity=(-days -1)
+    fi
+    ;;
+*) exit 2 ;;
+esac
+
+fixture_key=$(cat)
+openssl req -new -key <(printf '%s\n' "$fixture_key") \
+    -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" |
+    openssl x509 -req -copy_extensions copy "${validity[@]}" -signkey <(printf '%s\n' "$fixture_key")

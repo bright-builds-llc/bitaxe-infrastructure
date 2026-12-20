@@ -1,24 +1,128 @@
 #!/usr/bin/env bash
-# Open the private regtest endpoints to one current operator client.
+# Separate, opt-in ingress for the regtest operator and an HTTPS-only viewer.
 set -euo pipefail
-export AWS_DEFAULT_REGION=us-east-2
-op=${1:?open or close}
-[[ $op == open || $op == close ]] || exit 2
-group=$(aws cloudformation describe-stack-resource --stack-name bitaxe-staging-regtest --logical-resource-id Firewall --query StackResourceDetail.PhysicalResourceId --output text)
-[[ $group =~ ^sg-[a-f0-9]+$ ]]
-ids=$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$group" --output json | jq -r '.SecurityGroupRules[] | select(.Description=="bitaxe-regtest-operator") | .SecurityGroupRuleId')
-if [[ -n $ids ]]; then
-    while read -r id; do
-        aws ec2 revoke-security-group-ingress --group-id "$group" --security-group-rule-ids "$id" --query Return
-    done <<<"$ids"
-fi
-case $op in
-open)
-    ip=$(curl -4fsS https://checkip.amazonaws.com)
-    [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
-    rules=$(jq -nc --arg cidr "$ip/32" '[443,3333,3334] | map({IpProtocol:"tcp",FromPort:.,ToPort:.,IpRanges:[{CidrIp:$cidr,Description:"bitaxe-regtest-operator"}]})')
-    aws ec2 authorize-security-group-ingress --group-id "$group" --ip-permissions "$rules" --query Return
-    ;;
+export AWS_REGION=us-east-2 AWS_DEFAULT_REGION=us-east-2 AWS_PAGER=""
+
+usage() {
+    echo 'Usage: scripts/staging/operator open|close|viewer-open|viewer-close|close-all' >&2
+    exit 2
+}
+fail() {
+    echo "$1" >&2
+    exit 1
+}
+
+[[ $# == 1 ]] || usage
+role=bitaxe-regtest-operator
+ports='[443,3333,3334]'
+operation=close
+case $1 in
+open) operation=open ;;
 close) ;;
-*) exit 2 ;;
+viewer-open | viewer-close)
+    role=bitaxe-regtest-viewer
+    ports='[443]'
+    if [[ $1 == viewer-open ]]; then operation=open; fi
+    ;;
+close-all) role=all ;;
+*) usage ;;
 esac
+
+# Resolve and validate the desired address before changing any existing grants.
+if [[ $operation == open ]]; then
+    if [[ $1 == open ]]; then
+        ip=$(curl -4fsS --max-time 10 https://checkip.amazonaws.com) || fail 'Operator address lookup failed.'
+    else
+        ip=${VIEWER_IPV4:-}
+    fi
+    [[ $ip =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || fail 'Expected one bare IPv4 address.'
+    IFS=. read -r a b c d <<<"$ip"
+    ((a > 0 && a < 224 && a != 127 && b < 256 && c < 256 && d < 256)) || fail 'Invalid unicast IPv4 address.'
+    cidr="$ip/32"
+fi
+
+group=$(aws cloudformation describe-stack-resource --stack-name bitaxe-staging-regtest \
+    --logical-resource-id Firewall --query StackResourceDetail.PhysicalResourceId --output text)
+[[ $group =~ ^sg-[a-f0-9]+$ ]] || fail 'Missing regtest firewall.'
+
+list_rules() {
+    aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$group" --output json |
+        jq -ec --arg group "$group" --arg role "$role" '
+          [ .SecurityGroupRules[] | select(.GroupId == $group and .IsEgress == false)
+            | . + {owned: (if $role == "all" then
+              .Description == "bitaxe-regtest-operator" or .Description == "bitaxe-regtest-viewer"
+              else .Description == $role end)} ]'
+}
+
+remove_owned() {
+    local ids return_value refreshed attempt
+    ids=$(jq -er '[.[] | select(.owned) | .SecurityGroupRuleId] | if all(.[]; test("^sgr-[a-f0-9]+$")) then join(" ") else error("Invalid rule ID") end' <<<"$1") || return 1
+    if [[ -z $ids ]]; then return 0; fi
+    local -a selected
+    read -r -a selected <<<"$ids"
+    return_value=$(aws ec2 revoke-security-group-ingress --group-id "$group" \
+        --security-group-rule-ids "${selected[@]}" --query Return --output json) || return 1
+    [[ $return_value == true ]] || return 1
+    for attempt in 1 2 3; do
+        refreshed=$(list_rules) || return 1
+        if jq -e 'all(.[]; .owned == false)' <<<"$refreshed" >/dev/null; then return 0; fi
+        if [[ $attempt != 3 ]]; then sleep 1; fi
+    done
+    return 1
+}
+
+matches() {
+    jq -e --arg cidr "$cidr" --argjson wanted "$ports" '
+      [ .[] | select(.owned) ] |
+      all(.[]; .IpProtocol == "tcp" and .FromPort == .ToPort and .CidrIpv4 == $cidr)
+      and (map(.FromPort) | sort) == $wanted' >/dev/null <<<"$1"
+}
+
+current=$(list_rules)
+if [[ $operation == close ]]; then
+    remove_owned "$current" || fail 'Regtest access cleanup failed. Check managed ingress.'
+    echo 'Selected regtest access closed.'
+    exit 0
+fi
+
+# Hosts sharing an IP cannot be distinguished by a security group. Also refuse
+# to overlay a broader IPv4 grant that could invalidate isolation.
+jq -e --arg cidr "$cidr" 'all(.[] | select(.owned == false and .CidrIpv4 != null);
+    .CidrIpv4 != $cidr and (.CidrIpv4 | endswith("/32")))' <<<"$current" >/dev/null ||
+    fail 'Overlapping or broader ingress exists. Use distinct client addresses.'
+if matches "$current"; then
+    echo 'Selected regtest access already active.'
+    exit 0
+fi
+
+permissions=$(jq -nc --arg description "$role" --arg cidr "$cidr" --argjson ports "$ports" \
+    '$ports | map({IpProtocol:"tcp",FromPort:.,ToPort:.,IpRanges:[{CidrIp:$cidr,Description:$description}]})')
+remove_owned "$current" || fail 'Could not revoke previous grants for this role.'
+
+# An interrupted or ambiguous authorization can leave access behind. Re-read
+# the regtest group and withdraw only this role's entries on failure.
+# shellcheck disable=SC2329 # Invoked indirectly by the EXIT trap.
+cleanup() {
+    local result=$? latest
+    trap - EXIT INT TERM
+    if ((result != 0)); then
+        if ! latest=$(list_rules) || ! remove_owned "$latest"; then
+            echo 'Access cleanup unconfirmed. Retry the matching close command.' >&2
+        fi
+    fi
+    exit "$result"
+}
+trap 'cleanup' EXIT
+trap 'exit 1' INT TERM
+accepted=$(aws ec2 authorize-security-group-ingress --group-id "$group" \
+    --ip-permissions "$permissions" --query Return --output json)
+[[ $accepted == true ]] || fail 'Regtest authorization was not accepted.'
+for attempt in 1 2 3; do
+    fresh=$(list_rules)
+    if matches "$fresh"; then
+        echo 'Selected regtest access verified.'
+        exit 0
+    fi
+    if [[ $attempt != 3 ]]; then sleep 1; fi
+done
+fail 'Regtest access verification failed.'

@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Source ESP-IDF v6.1's export.sh, then run after prepare-trust. No device I/O.
+# Optional first argument is a saved dependencies.lock from this build profile.
+set -euo pipefail
+umask 077
+[[ $# -le 1 ]] || exit 2
+lock=''
+if [[ $# == 1 ]]; then
+    [[ -f $1 ]] || exit 2
+    lock=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+fi
+cd "$(dirname "$0")/../.."
+fw=$(cd ../bitaxe-esp-miner-c && pwd -P)
+rev=2b43b3897df0148eb119d4ca836c17a270ed15b2
+host=regtest.bitaxe.brightbuildsllc.us
+trust=$PWD/.codex/preflight/trust
+out=$fw/build/m2/isolated-preflight
+[[ ! -e $out ]] || {
+    echo "Archive exists. Preserve it before rebuilding." >&2
+    exit 1
+}
+idf_version=$(idf.py --version)
+[[ $idf_version == 'ESP-IDF v6.1' ]] || exit 1
+node_major=$(node -p 'process.versions.node.split(".")[0]')
+((node_major >= 22)) || exit 1
+
+mkdir -p "$fw/build/m2"
+work=$(mktemp -d "$fw/build/m2/preflight.XXXXXXXX")
+trap 'rm -r "$work"' EXIT
+tree=$work/source
+build=$work/build
+archive=$work/archive
+mkdir -p "$archive/bootloader" "$archive/partition_table" "$archive/public-trust"
+git clone --quiet --shared --no-checkout "$fw" "$tree"
+git -C "$tree" checkout --quiet --detach "$rev"
+# Copy just the pinned submodule content, without fetching or consulting a live device.
+for sub in components/libsecp256k1/libsecp256k1 components/yyjson/yyjson; do
+    pinned=$(git -C "$tree" rev-parse "HEAD:$sub")
+    git -C "$fw/$sub" archive "$pinned" | tar -x -C "$tree/$sub"
+done
+
+# Freeze the public inputs before compilation. No changes to the reference tree.
+public=$archive/public-trust
+for file in trust.json capability-205.json capability-601.json; do
+    cp "$trust/$file" "$public/$file"
+done
+for board in 205 601; do
+    cmp "$public/capability-$board.json" "$tree/reference/trust/capability-$board.json"
+done
+jq -es --slurpfile reference "$tree/reference/trust/trust.json" '
+    .[0].workLeaseAuthority.keys[0].x as $x |
+    length == 1 and ($x | test("^[A-Za-z0-9_-]{43}$")) and
+    all($reference[0].workLeaseAuthority.keys[]; .x != $x) and
+    .[0] == ($reference[0] | .workLeaseAuthority |=
+        (.issuer="isolated-regtest" | .keys=[(.keys[0] | .kid="isolated-regtest-only" | .x=$x)]))
+' "$public/trust.json" >/dev/null
+
+# ESP-IDF resolves this ignored lock file on the first run. Reject dependency drift.
+verify_lock() {
+    local digest
+    digest=$(shasum -a 256 "$tree/dependencies.lock")
+    [[ ${digest%% *} == c7f02a7e91461b84669d056b73f8a04d6e3071357059674d7fe5c4ad8d22d8d0 ]] || {
+        echo "Unexpected ESP-IDF dependency lock. Reuse the archived dependencies.lock." >&2
+        exit 1
+    }
+}
+if [[ -n $lock ]]; then
+    cp "$lock" "$tree/dependencies.lock"
+    verify_lock
+fi
+echo "Building isolated regtest firmware at $rev"
+(
+    cd "$tree"
+    BWG_TRUST_DIR="$public" idf.py -B "$build" -D "SDKCONFIG=$build/sdkconfig" -D "BWG_RELAY_HOST=$host" build
+) >"$out.build.log" 2>&1
+verify_lock
+changed=$(git -C "$tree" status --porcelain)
+[[ -z $changed ]] || exit 1
+cp "$build/esp-miner.bin" "$build/esp-miner.elf" "$build/sdkconfig" "$tree/dependencies.lock" "$archive/"
+cp "$build/bootloader/bootloader.bin" "$archive/bootloader/"
+cp "$build/partition_table/partition-table.bin" "$archive/partition_table/"
+echo "$rev" >"$archive/COMMIT"
+echo "$idf_version" >"$archive/IDF_VERSION"
+echo "node $(node -v), npm $(npm -v)" >"$archive/NODE_VERSION"
+url=https://github.com/bright-builds-llc/bitaxe-esp-miner-c/tree/$rev
+# Verify the ESP app descriptor against this ELF and the exact public inputs.
+python3 -I - "$archive" "$rev" "$host" "$build/esp-idf/mbedtls/x509_crt_bundle" <<'PY'
+import hashlib
+from pathlib import Path
+import struct
+import sys
+
+archive = Path(sys.argv[1])
+app = (archive / "esp-miner.bin").read_bytes()
+elf = hashlib.sha256((archive / "esp-miner.elf").read_bytes()).digest()
+# ESP-IDF v6.1 esp_app_desc_t follows the image and first segment headers.
+if len(app) > 4194304 or struct.unpack_from("<I", app, 32)[0] != 0xABCD5432:
+    sys.exit("Unexpected ESP32-S3 application format or OTA slot overflow")
+if app[176:208] != elf:
+    sys.exit("Application reports a different ELF digest")
+version = app[48:80].split(b"\0", 1)[0]
+if sys.argv[2].encode() not in app or b"dirty" in version:
+    sys.exit("Application source identity mismatch")
+if sys.argv[3].encode() + b"\0" not in app:
+    sys.exit("Isolated relay hostname missing from application")
+for file in [Path(sys.argv[4]), *sorted((archive / "public-trust").glob("*.json"))]:
+    data = file.read_bytes()
+    if not data or data not in app:
+        sys.exit("Embedded input mismatch for " + file.name)
+PY
+python3 "$tree/tools/third_party_notices.py" --build-dir "$build" --web-dir "$tree/main/http_server/axe-os" \
+    --commit "$rev" --source-url "$url" --output "$archive/THIRD_PARTY_NOTICES.txt"
+cat >"$archive/SOURCE.txt" <<EOF
+Isolated regtest preflight only. This image has no production authorization.
+Source $url
+Built with $idf_version, $(cat "$archive/NODE_VERSION").
+See scripts/preflight/build-test-image in bitaxe-infrastructure.
+Use the archived public-trust directory as BWG_TRUST_DIR, BWG_RELAY_HOST=$host,
+and the archived dependencies.lock when rebuilding this revision.
+The lease issuer is isolated-regtest. Both board capabilities are unchanged.
+EOF
+
+(
+    cd "$archive"
+    shasum -a 256 esp-miner.bin esp-miner.elf bootloader/bootloader.bin \
+        partition_table/partition-table.bin dependencies.lock THIRD_PARTY_NOTICES.txt \
+        public-trust/*.json COMMIT IDF_VERSION NODE_VERSION SOURCE.txt sdkconfig >SHA256SUMS
+    shasum -a 256 -c SHA256SUMS
+)
+mv "$archive" "$out"
+head -2 "$out/SHA256SUMS"

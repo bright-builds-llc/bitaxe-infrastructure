@@ -16,7 +16,7 @@ start)
     aws ec2 wait instance-status-ok --instance-ids "$host"
     ;;
 stop)
-    if [[ $chain == regtest ]]; then scripts/staging/operator close; fi
+    if [[ $chain == regtest ]]; then scripts/staging/operator close-all; fi
     scripts/staging/dns withdraw "$chain"
     sleep 60
     aws ec2 stop-instances --instance-ids "$host" --query 'StoppingInstances[].CurrentState.Name'

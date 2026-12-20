@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Export only the public verification key from the isolated regtest signer.
+set -euo pipefail
+cd /opt/bitaxe
+[[ $(cat chain) == regtest ]]
+[[ $(cat runtime/hostname) == regtest.bitaxe.brightbuildsllc.us ]]
+docker exec -i bitaxe-gate-authority bun - <<'JS'
+import {createPrivateKey, createPublicKey} from "node:crypto";
+const env = process.env;
+const kid = env.BWG_WORK_LEASE_AUTHORITY_KID;
+const issuer = env.BWG_WORK_LEASE_AUTHORITY_ISSUER;
+if (env.BWG_SPLIT_NETWORK !== "regtest" || env.BWG_ENVIRONMENT !== "staging" ||
+    kid !== "isolated-regtest-only" || issuer !== "isolated-regtest" ||
+    env.BWG_SPLIT_ENDPOINT !== "stratum+ssl://regtest.bitaxe.brightbuildsllc.us:3334/") {
+  throw new Error("Expected isolated regtest issuer and transport");
+}
+const seed = Buffer.from(env.BWG_WORK_LEASE_AUTHORITY_SEED, "base64url");
+if (seed.length !== 32) throw new Error("Invalid regtest seed length");
+// RFC 8410 Ed25519 PrivateKeyInfo. Only public output can leave this process.
+const key = createPrivateKey({format:"der", type:"pkcs8",
+  key:Buffer.concat([Buffer.from("302e020100300506032b657004220420","hex"),seed])});
+const {x} = createPublicKey(key).export({format:"jwk"});
+console.log(JSON.stringify({issuer, kid, x}));
+JS

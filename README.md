@@ -44,6 +44,8 @@ scripts/staging/power stop mainnet
 
 ## Regtest journey
 
+**CPU workers only.** Keep ASICs off the scaled regtest listeners. Use the [isolated transport preflight](scripts/preflight/README.md) for the two simulated board profiles and [viewer access](scripts/preflight/access.md) for a second network.
+
 The pool uses Bitcoin Core 31.1, a test-only wallet, distinct native SegWit addresses and 210 basis points. Hydrapool checks proposals before handing out jobs. Only regtest uses scaled difficulty. HTTPS and relay traffic use 443. Ordinary Stratum uses TLS on 3333 and the Gate adapter uses TLS on 3334. Internal gRPC, Core RPC, SQL and plaintext Stratum stay local.
 
 ```bash

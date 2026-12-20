@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Software simulation only. Requires an idle regtest host and no other operators.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+cleanup() {
+    local result=$?
+    trap - EXIT
+    if ! scripts/preflight/transport close; then
+        echo 'Could not confirm regtest cleanup. Inspect the preview before reusing staging.' >&2
+        exit 1
+    fi
+    scripts/staging/host regtest <scripts/staging/health >/dev/null
+    echo 'Preview removed. Normal regtest services healthy with access closed.'
+    exit "$result"
+}
+trap cleanup EXIT
+scripts/preflight/transport open
+scripts/staging/operator open
+scripts/preflight/probe

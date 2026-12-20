@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# SSM body. The local runner prefixes only public files and the operation.
+set -euo pipefail
+umask 077
+cd /opt/bitaxe
+[[ $(cat chain) == regtest && $(cat runtime/hostname) == regtest.bitaxe.brightbuildsllc.us ]]
+[[ $(cat runtime/gate.revision) == 058b913d326991b3c65d6eb74603af880ce2b986 ]]
+exec 9>runtime/preview.lock
+flock -n 9
+names=(bitaxe-preview-front bitaxe-preview-adapter bitaxe-preview-pool)
+restore() {
+    for name in "${names[@]}"; do
+        if docker container inspect "$name" >/dev/null 2>&1; then
+            [[ $(docker inspect -f '{{index .Config.Labels "bitaxe.preview"}}' "$name") == regtest ]]
+            docker rm -f "$name" >/dev/null
+        fi
+    done
+    docker start bitaxe-hydrapool bitaxe-pool-adapter bitaxe-front >/dev/null
+    rm -f runtime/preview.active
+}
+if [[ ${operation:?expected preview operation} == close ]]; then
+    if [[ -e runtime/preview.active ]]; then restore; fi
+    exit 0
+fi
+[[ $operation == open && ! -e runtime/preview.active ]]
+grep -qx MAIL_MODE=local runtime/management.env
+grep -qx BWG_SPLIT_NETWORK=regtest runtime/pool-adapter.env
+for name in bitaxe-front bitaxe-hydrapool bitaxe-pool-adapter; do
+    [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]]
+done
+printf %s "${page:?expected public configuration}" | base64 -d >runtime/preview.json
+printf %s "${pool:?expected test fixture}" | base64 -d >runtime/preview.mjs
+# Keep the pinned Gate executable. Mount the reviewed preview markup with a test warning.
+docker cp bitaxe-front:/app/reference/account-creation.html runtime/preview.html
+sed -i 's/label, input, button {/label, input, button:not([hidden]) {/; /<main>/a\      <p role="note">Isolated transport test. Simulated reward amounts only. Every submission is rejected. No credit, signup or payout.</p>' runtime/preview.html
+grep -Fq 'button:not([hidden])' runtime/preview.html
+grep -Fq 'Isolated transport test' runtime/preview.html
+chmod 644 runtime/preview.{json,mjs,html}
+jq -e --slurpfile base runtime/page.json '.authorityTrust==$base[0].authorityTrust and (.workers|length)==2 and (has("maybeStandardWorker")|not)' runtime/preview.json >/dev/null
+cli=(runtime/bitcoin-31.1/bin/bitcoin-cli -regtest -datadir=/var/lib/bitaxe-core-regtest)
+[[ $("${cli[@]}" getblockchaininfo | jq -r .chain) == regtest ]]
+script() {
+    "${cli[@]}" validateaddress "$(cat "runtime/$1.address")" | jq -er 'select(.isvalid and (.address | startswith("bcrt1q")))|.scriptPubKey|select(test("^0014[0-9a-f]{40}$"))'
+}
+miner=$(script miner)
+service=$(script service)
+[[ $miner != "$service" ]]
+image="bitaxe-gate:$(cat runtime/gate.revision)"
+run=(docker run --detach --network host --cap-drop ALL --security-opt no-new-privileges --label bitaxe.preview=regtest --log-driver none --restart no)
+# Refuse traffic until all three replacement listeners are in place.
+touch runtime/preview.active
+trap restore ERR
+docker stop bitaxe-front bitaxe-pool-adapter bitaxe-hydrapool >/dev/null
+"${run[@]}" --name "${names[2]}" -v "$PWD/chain:/run/bwg-chain:ro" -v "$PWD/runtime/preview.mjs:/app/preview.mjs:ro" \
+    -e BWG_SPLIT_NETWORK=regtest -e "MINER_SCRIPT=$miner" -e "SERVICE_SCRIPT=$service" "$image" bun preview.mjs >/dev/null
+"${run[@]}" --name "${names[1]}" --env-file runtime/pool-adapter.env \
+    -e BWG_POOL_UPSTREAM_STRATUM_ADDRESS=127.0.0.1:3340 "$image" pool-adapter >/dev/null
+"${run[@]}" --name "${names[0]}" --env-file runtime/front.env -v "$PWD/runtime/preview.html:/app/reference/account-creation.html:ro" -v "$PWD/runtime/preview.json:/app/page.json:ro" \
+    "$image" bun scripts/serve-gate-origin.ts >/dev/null
+sleep 3
+for name in "${names[@]}"; do
+    [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]]
+done
+curl --silent --fail http://127.0.0.1:8080/healthz >/dev/null
+[[ -n $(ss -lntH 'sport = :3340') && -z $(ss -lntH 'sport = :3336') ]]
+echo "Isolated zero-credit transport ready."
