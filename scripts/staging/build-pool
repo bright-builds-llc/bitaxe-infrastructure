@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+revision=10ca404aee73eaa1a91dee2baac234f5ae2d5019
+install -d -m 700 src
+if [[ ! -d src/hydrapool/.git ]]; then
+    git clone --quiet --no-checkout https://github.com/bright-builds-llc/hydrapool.git src/hydrapool
+fi
+git -C src/hydrapool fetch -q origin "$revision"
+git -C src/hydrapool checkout -q --detach "$revision"
+test "$(git -C src/hydrapool rev-parse HEAD)" = "$revision"
+cat >src/hydrapool/Dockerfile.stage <<'DOCKER'
+FROM rust:1.99-bookworm AS build
+RUN apt-get update && apt-get install -y libclang-dev clang cmake libssl-dev pkg-config libzmq3-dev protobuf-compiler
+WORKDIR /build
+ENV CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
+COPY . .
+RUN cargo build --locked --bin hydrapool
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3 libzmq5 ca-certificates && rm -r /var/lib/apt/lists/*
+COPY --from=build /build/target/debug/hydrapool /usr/local/bin/
+ENTRYPOINT ["hydrapool"]
+DOCKER
+docker build -f src/hydrapool/Dockerfile.stage -t "bitaxe-hydrapool:$revision" src/hydrapool >pool-build.log 2>&1
+docker run --rm "bitaxe-hydrapool:$revision" --version

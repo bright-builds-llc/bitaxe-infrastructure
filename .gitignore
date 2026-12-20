@@ -1,0 +1,12 @@
+# Local workspace notes and operating system files
+/.codex/
+.DS_Store
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+BRIGHT_BUILDS_PUSH_TOKEN.txt
+.bright-builds-rules-backups/

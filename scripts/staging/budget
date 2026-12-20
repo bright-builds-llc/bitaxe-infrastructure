@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Print a tagged budget proposal. Only "create" makes a remote change.
+set -euo pipefail
+action=${1:-preview}
+[[ $action == create || $action == preview ]] || exit 2
+budget=$(jq -n '{
+  BudgetName:"bitaxe-staging",BudgetType:"COST",TimeUnit:"MONTHLY",
+  BudgetLimit:{Amount:"150",Unit:"USD"},CostFilters:{TagKeyValue:["user:Project$bitaxe-staging"]}
+}')
+alerts=$(jq -n --arg recipient "${BUDGET_INBOX:-operator@example.invalid}" '
+  [50,80,100] | map({
+    Notification:{NotificationType:"ACTUAL",ComparisonOperator:"GREATER_THAN",Threshold:.,ThresholdType:"PERCENTAGE"},
+    Subscribers:[{SubscriptionType:"EMAIL",Address:$recipient}]
+  })')
+if [[ $action == preview ]]; then
+    jq -n --argjson budget "$budget" --argjson alerts "$alerts" '{Budget:$budget,Thresholds:[$alerts[].Notification.Threshold]}'
+    exit
+fi
+[[ ${BUDGET_INBOX:?Define a private operator inbox} == *@*.* ]]
+status=$(aws ce list-cost-allocation-tags --tag-keys Project --query 'CostAllocationTags[0].Status' --output text)
+if [[ $status != Active ]]; then
+    echo 'Project cost allocation is unavailable. The budget would miss charges.' >&2
+    exit 1
+fi
+account=$(aws sts get-caller-identity --query Account --output text)
+aws budgets create-budget --account-id "$account" --budget "$budget" --notifications-with-subscribers "$alerts"
+aws budgets describe-budget --account-id "$account" --budget-name bitaxe-staging --query Budget.BudgetLimit

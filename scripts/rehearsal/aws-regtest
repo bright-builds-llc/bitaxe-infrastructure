@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Local operator entry point. The mailbox stays synthetic and no AWS credentials enter a container.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+runtime=.codex/rehearsal
+mkdir -p .codex
+mkdir -m 700 "$runtime"
+cleanup() {
+    if [[ -n ${runner:-} ]] && kill -0 "$runner" 2>/dev/null; then
+        kill "$runner"
+    fi
+    rm -f "$runtime"/{input.json,pending.json,mail-ready,code,code.new,private.pem}
+    rmdir "$runtime"
+}
+trap cleanup EXIT
+scripts/staging/host regtest >"$runtime/input.json" <<'REMOTE'
+grep -qx MAIL_MODE=local runtime/management.env
+jq -cn --arg miner "$(cat runtime/miner.address)" --arg service "$(cat runtime/service.address)" --arg email "regtest-$(openssl rand -hex 12)@example.invalid" '{minerAddress:$miner,serviceAddress:$service,email:$email}'
+REMOTE
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$runtime/private.pem" 2>/dev/null
+public=$(openssl pkey -in "$runtime/private.pem" -pubout | openssl base64 -A)
+node scripts/rehearsal/enroll.mjs &
+runner=$!
+wait_for() {
+    for _ in {1..300}; do
+        if [[ -s $runtime/$1 ]]; then return; fi
+        if ! kill -0 "$runner" 2>/dev/null; then
+            wait "$runner"
+            exit 1
+        fi
+        sleep 1
+    done
+    echo "Timeout waiting for $1" >&2
+    exit 1
+}
+wait_for pending.json
+challenge=$(jq -er .challengeId "$runtime/pending.json")
+reference=$(jq -er .actionReference "$runtime/pending.json")
+[[ $challenge =~ ^challenge_[0-9a-f]{32}$ && $reference =~ ^action_[0-9a-f]{32}$ ]]
+{
+    printf 'challenge=%s\n' "$challenge"
+    cat <<'REMOTE'
+docker run --rm --network host --env-file runtime/pool-adapter.env \
+    -v "$PWD/chain:/run/bwg-chain:ro" "bitaxe-gate:$(cat runtime/gate.revision)" regtest-threshold "$challenge"
+REMOTE
+} | scripts/staging/host regtest
+wait_for mail-ready
+# Encrypt the single-use synthetic code before it enters the SSM invocation history.
+{
+    printf 'reference=%s\npublic=%s\n' "$reference" "$public"
+    cat <<'REMOTE'
+grep -qx MAIL_MODE=local runtime/management.env
+python3 - "$reference" <<'PY' | openssl pkeyutl -encrypt -pubin -inkey <(printf %s "$public" | openssl base64 -A -d) -pkeyopt rsa_padding_mode:oaep | openssl base64 -A
+import re,sqlite3,sys
+db=sqlite3.connect('file:data/management/management.sqlite?mode=ro',uri=True)
+body, = db.execute("SELECT body FROM outbox WHERE id=? AND recipient LIKE '%@example.invalid'",(sys.argv[1],)).fetchone()
+sys.stdout.write(re.search(r'\b[0-9]{8}\b',body).group())
+PY
+REMOTE
+} | scripts/staging/host regtest | tr -d '\n' | openssl base64 -d -A | openssl pkeyutl -decrypt -inkey "$runtime/private.pem" -pkeyopt rsa_padding_mode:oaep >"$runtime/code.new"
+mv "$runtime/code.new" "$runtime/code"
+wait "$runner"
+runner=

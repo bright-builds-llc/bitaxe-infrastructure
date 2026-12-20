@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Offline negatives against the actual staging image, never given the live environment.
+set -euo pipefail
+cd /opt/bitaxe
+[[ $(cat chain) == regtest ]]
+image="bitaxe-gate:$(cat runtime/gate.revision)"
+host=$(cat runtime/hostname)
+[[ $host == regtest.bitaxe.brightbuildsllc.us ]]
+for port in 443 3333 3334; do
+    if openssl s_client -connect "127.0.0.1:$port" -servername "$host" -verify_hostname other.example.invalid -verify_return_error -brief </dev/null >runtime/tls-negative.log 2>&1; then
+        exit 1
+    fi
+    grep -q 'hostname mismatch' runtime/tls-negative.log
+done
+echo "Wrong hostname refused on all three ports."
+for chain in mainnet regtest; do
+    if docker run --rm --network none -v "$PWD/chain:/run/bwg-chain:ro" \
+        -e "BWG_SPLIT_NETWORK=$chain" -e BWG_POOL_ADAPTER_DATABASE_URL=postgres://invalid.invalid/production_adapter \
+        "$image" regtest-threshold challenge_invalid >runtime/threshold-negative.log 2>&1; then
+        exit 1
+    fi
+    if [[ $chain == mainnet ]]; then
+        grep -q 'requires isolated regtest' runtime/threshold-negative.log
+    else
+        grep -q 'test database required' runtime/threshold-negative.log
+    fi
+done
+echo "Wrong network and non-test database refused before SQL."

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Build from a verified public Gate revision on an isolated staging host.
+set -euo pipefail
+cd /opt/bitaxe
+[[ $(cat chain) == regtest ]]
+revision=058b913d326991b3c65d6eb74603af880ce2b986
+[[ $revision =~ ^[0-9a-f]{40}$ ]]
+install -d -m 700 src
+if [[ ! -d src/gate/.git ]]; then
+    git clone --quiet --no-checkout https://github.com/bright-builds-llc/bitaxe-turnstile-system.git src/gate
+fi
+git -C src/gate fetch -q origin "$revision"
+git -C src/gate checkout -q --detach "$revision"
+test "$(git -C src/gate rev-parse HEAD)" = "$revision"
+cd src/gate
+docker run --rm --mount "type=bind,src=$PWD,dst=/build" -w /build \
+    -v bitaxe-cargo-registry:/usr/local/cargo/registry -v bitaxe-gate-target:/build/target \
+    -e CARGO_BUILD_JOBS=2 -e CARGO_PROFILE_DEV_DEBUG=0 rust:1.91.1-bookworm \
+    bash -ec 'cargo build --locked --bin gate-authority --bin reference-service --bin pool-adapter --example regtest-threshold
+        install -d stage-bin
+        cp target/debug/{gate-authority,reference-service,pool-adapter,examples/regtest-threshold} stage-bin/' >../../gate-rust.log 2>&1
+cat >Dockerfile.stage <<'DOCKER'
+FROM oven/bun:1.4.2 AS web
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY web ./web
+RUN bun build web/reference-account-page-entry.ts web/signup-bridge.ts --target=browser --format=esm --loader .css:text --loader .html:text --outdir=dist/reference-page
+FROM oven/bun:1.4.2
+WORKDIR /app
+COPY --from=web /app/dist ./dist
+COPY stage-bin/ /usr/local/bin/
+COPY reference ./reference
+COPY scripts ./scripts
+COPY web ./web
+USER bun
+DOCKER
+docker build -f Dockerfile.stage -t "bitaxe-gate:$revision" . >../../gate-build.log 2>&1
+echo "$revision" >../../runtime/gate.revision

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Run once per isolated host. No signing keys leave the host.
+set -euo pipefail
+umask 022
+revision=4bcfc35da977d067bf91752bfba336465bb9a190
+install -d -m 700 runtime src
+install -d -o 1000 -g 1000 -m 700 data/management
+if [[ ! -d src/management/.git ]]; then
+    git clone --quiet --no-checkout https://github.com/bright-builds-llc/bitaxe-worker-management.git src/management
+fi
+git -C src/management fetch -q origin "$revision"
+git -C src/management checkout -q --detach "$revision"
+test "$(git -C src/management rev-parse HEAD)" = "$revision"
+chmod -R a+rX src/management/src src/management/web
+docker build --build-arg "BUILD_REVISION=$revision" --build-arg "BUILD_TIME=$(date -u +%FT%TZ)" -t "bitaxe-management:$revision" src/management >management-build.log 2>&1
+if [[ ! -x runtime/bitcoin-31.1/bin/bitcoin-cli ]]; then
+    archive=bitcoin-31.1-x86_64-linux-gnu.tar.gz
+    curl -fsSL "https://bitcoincore.org/bin/bitcoin-core-31.1/$archive" -o "runtime/$archive"
+    printf '%s  %s\n' 'b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e' "runtime/$archive" | sha256sum -c -
+    tar -xzf "runtime/$archive" -C runtime bitcoin-31.1/bin/bitcoind bitcoin-31.1/bin/bitcoin-cli
+fi
+runtime/bitcoin-31.1/bin/bitcoin-cli -version | head -1
+umask 077
+if [[ ! -s runtime/grant.secret ]]; then openssl rand -hex 32 >runtime/grant.secret; fi
+if [[ ! -s runtime/postgres.secret ]]; then openssl rand -hex 32 >runtime/postgres.secret; fi
+if [[ ! -s runtime/hostname ]]; then printf '%s.bitaxe.brightbuildsllc.us\n' "$(cat chain)" >runtime/hostname; fi
+printf 'BWG_GRANT_SECRET=%s\nPUBLIC_ORIGIN=https://%s\nBIND_ADDRESS=127.0.0.1\nMAIL_MODE=local\n' "$(cat runtime/grant.secret)" "$(cat runtime/hostname)" >runtime/management.env
+if docker container inspect bitaxe-management >/dev/null 2>&1; then
+    docker stop bitaxe-management >/dev/null
+    docker rm bitaxe-management >/dev/null
+fi
+docker run --detach --name bitaxe-management --restart unless-stopped --network host --env-file runtime/management.env -v "$PWD/data/management:/data" "bitaxe-management:$revision" >/dev/null
+curl --retry-delay 1 --retry 15 --retry-connrefused --fail --silent --show-error http://127.0.0.1:8787/api/health

@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Disposable regtest authority only. No production trust or owner credentials.
+set -euo pipefail
+cd /opt/bitaxe
+umask 077
+[[ $(cat chain) == regtest ]]
+# The unprivileged offline fixture reads only this public network label.
+chmod 0644 chain
+host=$(cat runtime/hostname)
+[[ $host == regtest.bitaxe.brightbuildsllc.us ]]
+origin="https://$host"
+revision=$(cat runtime/gate.revision)
+image="bitaxe-gate:$revision"
+service=$(cat runtime/service.address)
+[[ $service == bcrt1* ]]
+docker image inspect "$image" >/dev/null
+if ! docker container inspect bitaxe-postgres >/dev/null 2>&1; then
+    printf 'POSTGRES_PASSWORD=%s\n' "$(cat runtime/postgres.secret)" >runtime/pg.env
+    docker run -d --name bitaxe-postgres --restart unless-stopped --env-file runtime/pg.env \
+        -v "$PWD/data/pg:/var/lib/postgresql/data" -p 127.0.0.1:5432:5432 postgres:16-alpine >/dev/null
+fi
+for _ in {1..40}; do
+    if docker exec bitaxe-postgres pg_isready -U postgres >/dev/null; then break; fi
+    sleep 1
+done
+sql() { docker exec -i bitaxe-postgres psql -X -U postgres -qAt -v ON_ERROR_STOP=1; }
+for role in authority adapter relying; do
+    name="regtest_$role"
+    if [[ ! -s runtime/$role.secret ]]; then openssl rand -hex 32 >"runtime/$role.secret"; fi
+    if [[ -z $(sql <<<"SELECT 1 FROM pg_roles WHERE rolname='$name'") ]]; then
+        sql <<<"CREATE ROLE $name LOGIN PASSWORD '$(cat "runtime/$role.secret")';"
+    fi
+    if [[ -z $(sql <<<"SELECT 1 FROM pg_database WHERE datname='$name'") ]]; then
+        sql <<<"CREATE DATABASE $name OWNER $name;"
+    fi
+done
+if [[ ! -d runtime/test-keys ]]; then
+    install -d -o 1000 -g 1000 -m 700 runtime/generator
+    docker run --rm --network none -v "$PWD/runtime/generator:/keys" "$image" bun scripts/gate-deployment-keys.ts --directory /keys/set >/dev/null
+    mv runtime/generator/set runtime/test-keys
+fi
+keys=runtime/test-keys
+for secret in channel testlease; do
+    if [[ ! -s runtime/$secret.secret ]]; then
+        openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' >"runtime/$secret.secret"
+    fi
+done
+database() { printf 'postgres://regtest_%s:%s@127.0.0.1/regtest_%s' "$1" "$(cat "runtime/$1.secret")" "$1"; }
+jwks=$(jq -c . "$keys/gate-pass-public-keys.json")
+credentials() {
+    cat <<SETTINGS
+BWG_SERVICE_CLIENT_ID=$(jq -r .clientId "$keys/service-credential.json")
+BWG_SERVICE_CREDENTIAL=$(jq -r .credential "$keys/service-credential.json")
+BWG_RELYING_SERVICE_AUDIENCE=$origin
+SETTINGS
+}
+split() {
+    cat <<SETTINGS
+BWG_SPLIT_NETWORK=regtest
+BWG_SPLIT_BPS=210
+BWG_SPLIT_DESTINATION=$service
+BWG_POOL_ADAPTER_CHANNEL_TOKEN=$(cat runtime/channel.secret)
+SETTINGS
+}
+{
+    credentials
+    split
+    cat <<SETTINGS
+BWG_SPLIT_ENDPOINT=stratum+ssl://$host:3334/
+BWG_ENVIRONMENT=staging
+BWG_LISTEN_ADDRESS=127.0.0.1:3000
+BWG_ALLOWED_ORIGINS=$origin
+BWG_ALLOWED_ACTION_POLICIES=account-creation.standard.v1
+BWG_AUTHORITY_ISSUER=$origin
+BWG_AUTHORITY_PUBLIC_BASE_URL=$origin
+BWG_AUTHORITY_JWKS_JSON=$jwks
+BWG_AUTHORITY_SIGNING_KID=$(jq -r .kid "$keys/gate-pass-signing.json")
+BWG_AUTHORITY_SIGNING_SEED=$(jq -r .seed "$keys/gate-pass-signing.json")
+BWG_OPERATOR_POLICY_URL=$origin/policies/operator
+BWG_PRIVACY_URL=$origin/privacy
+BWG_TERMS_URL=$origin/terms
+BWG_AUTHORITY_DATABASE_URL=$(database authority)
+BWG_WORK_LEASE_AUTHORITY_KID=isolated-regtest-only
+BWG_WORK_LEASE_AUTHORITY_ISSUER=isolated-regtest
+BWG_WORK_LEASE_AUTHORITY_SEED=$(cat runtime/testlease.secret)
+BWG_POOL_ADAPTER_GRPC_URL=http://127.0.0.1:3101
+BWG_ACCEPTED_WORK_GRPC_LISTEN_ADDRESS=127.0.0.1:3100
+SETTINGS
+} >runtime/gate-authority.env
+{
+    split
+    cat <<SETTINGS
+BWG_POOL_ADAPTER_DATABASE_URL=$(database adapter)
+BWG_AUTHORITY_GRPC_URL=http://127.0.0.1:3100
+BWG_POOL_ADAPTER_GRPC_LISTEN_ADDRESS=127.0.0.1:3101
+BWG_STRATUM_CREDENTIAL_KEY=$(jq -r .key "$keys/stratum-credential-key.json")
+BWG_WORKER_STRATUM_ENDPOINT=stratum+ssl://$host:3334/
+BWG_STRATUM_PROXY_LISTEN_ADDRESS=127.0.0.1:3337
+BWG_POOL_UPSTREAM_STRATUM_ADDRESS=127.0.0.1:3336
+BWG_POOL_UPSTREAM_PASSWORD=x
+BWG_POOL_ADAPTER_RETENTION_INTERVAL_SECONDS=86400
+BWG_GOVERNANCE_DESTRUCTIVE_ENABLED=true
+SETTINGS
+} >runtime/pool-adapter.env
+{
+    credentials
+    cat <<SETTINGS
+BWG_LISTEN_ADDRESS=127.0.0.1:3001
+BWG_AUTHORITY_BASE_URL=http://127.0.0.1:3000
+BWG_TRUSTED_AUTHORITY_ISSUER=$origin
+BWG_REDEMPTION_URL=$origin/account-creation/redeem
+BWG_TRUSTED_AUTHORITY_JWKS_JSON=$jwks
+BWG_RELYING_SERVICE_DATABASE_URL=$(database relying)
+BWG_GRANT_SECRET=$(cat runtime/grant.secret)
+BWG_GRANT_URL=http://127.0.0.1:8787/api/internal/grants
+SETTINGS
+} >runtime/reference-service.env
+jq -n --arg origin "$origin" --arg revision "$revision" --argjson keys "$jwks" '{
+  authorityTrust:{issuer:$origin,trustedKeys:$keys},workers:[],maybeManagementSignup:true,
+  maybeStandardWorker:{workerId:"standard-stratum-v1",displayName:"Isolated regtest CPU worker",hashrateHs:"1000000"},
+  claimantWorkCeiling:"281474976710656",clientSafetyCeiling:"281474976710656",
+  provenance:{sourceUrl:"https://github.com/bright-builds-llc/bitaxe-turnstile-system",protocolVersion:"BWG/0.1",appVersion:$revision}
+}' >runtime/page.json
+chmod 644 runtime/page.json
+cat >runtime/front.env <<SETTINGS
+BWG_FRONT_GATE=http://127.0.0.1:3000
+BWG_FRONT_REFERENCE=http://127.0.0.1:3001
+BWG_FRONT_PORT=8080
+BWG_FRONT_PAGE_CONFIG_FILE=/app/page.json
+SETTINGS
+for component in gate-authority pool-adapter reference-service front; do
+    name="bitaxe-$component"
+    if docker container inspect "$name" >/dev/null 2>&1; then
+        docker stop "$name" >/dev/null
+        docker rm "$name" >/dev/null
+    fi
+    run=("$component")
+    if [[ $component == front ]]; then run=(bun scripts/serve-gate-origin.ts); fi
+    docker run -d --name "$name" --network host --cap-drop ALL --security-opt no-new-privileges \
+        --restart unless-stopped --log-opt max-size=10m --log-opt max-file=2 \
+        --env-file "runtime/$component.env" -e RUST_LOG=info -v "$PWD/runtime/page.json:/app/page.json:ro" \
+        "$image" "${run[@]}" >/dev/null
+done
+curl --fail --retry 12 --retry-all-errors --retry-delay 1 --silent http://127.0.0.1:8080/healthz

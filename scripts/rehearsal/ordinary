@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Require Gate to be offline and compare the new block with the two test addresses.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+input=$(
+    scripts/staging/host regtest <<'REMOTE'
+listeners=$(ss -ltnH '( sport = :3000 or sport = :3337 )')
+[[ -z $listeners ]] || { echo 'Stop Gate and adapter before ordinary rehearsal' >&2; exit 1; }
+curl --fail --silent http://127.0.0.1:8787/api/health | jq -e '.ok==true' >/dev/null
+height=$(runtime/bitcoin-31.1/bin/bitcoin-cli -regtest -datadir=/var/lib/bitaxe-core-regtest getblockcount)
+jq -nc --argjson height "$height" --arg miner "$(cat runtime/miner.address)" --arg service "$(cat runtime/service.address)" '{height:$height,minerAddress:$miner,serviceAddress:$service}'
+REMOTE
+)
+height=$(jq -er '.height | numbers' <<<"$input")
+[[ $height =~ ^[0-9]+$ ]]
+node scripts/rehearsal/ordinary.mjs <<<"$input"
+{
+    printf 'height=%s\n' "$height"
+    cat <<'REMOTE'
+rpc() { runtime/bitcoin-31.1/bin/bitcoin-cli -regtest -datadir=/var/lib/bitaxe-core-regtest "$@"; }
+test "$(rpc getblockcount)" = "$((height+1))"
+rpc getblock "$(rpc getbestblockhash)" 2 | jq -e --arg miner "$(cat runtime/miner.address)" --arg service "$(cat runtime/service.address)" '
+  .height as $h | [.tx[0].vout[] | select(.value>0)] |
+  select(length==2 and .[0].scriptPubKey.address==$miner and .[1].scriptPubKey.address==$service) |
+  {height:$h,minerSats:(.[0].value*100000000|round),serviceSats:(.[1].value*100000000|round)} |
+  select(.serviceSats==((.minerSats+.serviceSats)*210/10000|floor))'
+REMOTE
+} | scripts/staging/host regtest

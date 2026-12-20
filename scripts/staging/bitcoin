@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Run as root on the isolated staging host, after scripts/staging/prepare.
+set -euo pipefail
+umask 077
+cd /opt/bitaxe
+chain=$(<chain)
+[[ $chain == regtest || $chain == mainnet ]] || exit 2
+install -d -m 700 runtime
+bin="$PWD/runtime/bitcoin-31.1/bin"
+for tool in bitcoind bitcoin-cli; do
+    [[ -x "$bin/$tool" ]] || exit 1
+    version=$("$bin/$tool" -version)
+    [[ $version == *"version v31.1."* || $version == *"version v31.1"$'\n'* ]] || exit 1
+done
+
+if [[ $chain == mainnet ]]; then
+    # Offline template only. No mainnet service, wallet or network activity.
+    cat >runtime/bitcoin.mainnet.conf.disabled <<'CONF'
+chain=main
+disablewallet=1
+prune=50000
+txindex=0
+listen=0
+networkactive=0
+maxuploadtarget=1000
+server=1
+[main]
+rpcbind=127.0.0.1
+rpcallowip=127.0.0.1
+rpcport=8332
+zmqpubhashblock=tcp://127.0.0.1:28332
+CONF
+    echo 'Bitcoin Core mainnet template prepared offline. Startup disabled.'
+    exit 0
+fi
+
+state=/var/lib/bitaxe-core-regtest
+account=bitaxe-core
+if ! id "$account" >/dev/null 2>&1; then
+    useradd --system --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$account"
+fi
+install -d -m 700 -o "$account" -g "$account" "$state"
+exec 9>runtime/bitcoin.lock
+flock -x 9
+# The admin CLI uses Core's local cookie. The pool gets only mining RPCs.
+if [[ ! -s runtime/pool.env ]]; then
+    printf 'P2POOL_BITCOINRPC__USERNAME=pool\nP2POOL_BITCOINRPC__PASSWORD=%s\n' "$(openssl rand -hex 32)" >runtime/pool.env.new
+    mv runtime/pool.env.new runtime/pool.env
+fi
+chmod 600 runtime/pool.env
+grep -qx 'P2POOL_BITCOINRPC__USERNAME=pool' runtime/pool.env
+grep -Eq '^P2POOL_BITCOINRPC__PASSWORD=[a-f0-9]{64}$' runtime/pool.env
+# Generate Core's salted rpcauth value without passing credentials in argv.
+auth=$(python3 -c 'import secrets,hmac,sys
+password = next(line.split("=",1)[1].strip() for line in sys.stdin if line.startswith("P2POOL_BITCOINRPC__PASSWORD="))
+salt = secrets.token_hex(16)
+print("pool:"+salt+"$"+hmac.digest(salt.encode(),password.encode(),"sha256").hex())' <runtime/pool.env)
+cat >runtime/bitcoin.regtest.conf.new <<CONF
+server=1
+prune=550
+txindex=0
+blockfilterindex=0
+listen=0
+dnsseed=0
+fallbackfee=0.0002
+[regtest]
+connect=0
+rpcbind=127.0.0.1
+rpcallowip=127.0.0.1
+rpcport=18443
+rpcauth=$auth
+rpcwhitelistdefault=0
+rpcwhitelist=pool:getblocktemplate,getblockchaininfo,getnetworkinfo,getdifficulty,submitblock,decoderawtransaction
+zmqpubhashblock=tcp://127.0.0.1:28332
+CONF
+install -m 600 -o "$account" -g "$account" runtime/bitcoin.regtest.conf.new "$state/bitcoin.conf"
+mv runtime/bitcoin.regtest.conf.new runtime/bitcoin.regtest.conf
+# /opt/bitaxe is private to root. Give the unprivileged service only its executable.
+install -m 755 "$bin/bitcoind" /usr/local/bin/bitaxe-bitcoind-31.1.new
+mv /usr/local/bin/bitaxe-bitcoind-31.1.new /usr/local/bin/bitaxe-bitcoind-31.1
+cat >/etc/systemd/system/bitaxe-core-regtest.service <<UNIT
+[Unit]
+Description=Bitaxe isolated Bitcoin Core 31.1 regtest
+After=network.target
+[Service]
+User=$account
+Group=$account
+ExecStart=/usr/local/bin/bitaxe-bitcoind-31.1 -regtest -datadir=$state -printtoconsole=0
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=$state
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable bitaxe-core-regtest >/dev/null
+systemctl restart bitaxe-core-regtest
+
+rpc() {
+    "$bin/bitcoin-cli" -regtest -datadir="$state" -rpcwait -rpcwaittimeout=60 -rpcclienttimeout=30 "$@"
+}
+rpc getblockchaininfo | jq -e '.chain == "regtest" and .pruned' >/dev/null
+rpc getindexinfo | jq -e 'has("txindex") | not' >/dev/null
+if ! rpc listwallets | jq -e 'index("staging") != null' >/dev/null; then
+    if rpc listwalletdir | jq -e 'any(.wallets[]; .name == "staging")' >/dev/null; then
+        rpc loadwallet staging >/dev/null
+    else
+        rpc createwallet staging >/dev/null
+    fi
+fi
+
+wallet() {
+    rpc -rpcwallet=staging "$@"
+}
+for role in service miner; do
+    file="runtime/$role.address"
+    if [[ ! -s $file ]]; then
+        wallet getnewaddress "$role" bech32 >"$file.new"
+        mv "$file.new" "$file"
+    fi
+    wallet getaddressinfo "$(<"$file")" | jq -e '.ismine and (.address | startswith("bcrt1q"))' >/dev/null
+done
+[[ $(<runtime/service.address) != "$(<runtime/miner.address)" ]] || exit 1
+height=$(rpc getblockcount)
+if ((height < 132)); then
+    wallet generatetoaddress "$((132 - height))" "$(<runtime/miner.address)" >/dev/null
+fi
+rpc getblockchaininfo | jq -e '{chain,blocks,pruned,initialblockdownload} | select(.chain == "regtest" and .blocks >= 132 and .initialblockdownload == false)'

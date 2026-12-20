@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Retain the encrypted root disks. Withdraw the public record before releasing an IP.
+set -euo pipefail
+export AWS_DEFAULT_REGION=us-east-2
+cd "$(dirname "$0")/../.."
+action=${1:?start or stop}
+chain=${2:?regtest or mainnet}
+[[ $chain == regtest || $chain == mainnet ]] || exit 2
+host=$(aws cloudformation describe-stacks --stack-name "bitaxe-staging-$chain" --query "Stacks[0].Outputs[?OutputKey=='HostId'].OutputValue | [0]" --output text)
+[[ $host =~ ^i-[0-9a-f]+$ ]]
+case "$action" in
+start)
+    aws ec2 start-instances --instance-ids "$host" --query 'StartingInstances[].CurrentState.Name'
+    aws ec2 wait instance-running --instance-ids "$host"
+    scripts/staging/dns publish "$chain"
+    aws ec2 wait instance-status-ok --instance-ids "$host"
+    ;;
+stop)
+    if [[ $chain == regtest ]]; then scripts/staging/operator close; fi
+    scripts/staging/dns withdraw "$chain"
+    sleep 60
+    aws ec2 stop-instances --instance-ids "$host" --query 'StoppingInstances[].CurrentState.Name'
+    aws ec2 wait instance-stopped --instance-ids "$host"
+    ;;
+*) exit 2 ;;
+esac

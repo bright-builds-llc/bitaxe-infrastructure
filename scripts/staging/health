@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Non-secret local probes for the selected staging host. Do not initiate any mining.
+set -euo pipefail
+cd /opt/bitaxe
+chain=$(cat chain)
+[[ $chain == regtest || $chain == mainnet ]]
+host=$(cat runtime/hostname)
+[[ $host == "$chain.bitaxe.brightbuildsllc.us" ]]
+origin="https://$host"
+probe() { curl --silent --show-error --max-time 10 --resolve "$host:443:127.0.0.1" "$@"; }
+probe --fail "$origin/api/health" | jq -e '.ok==true' >/dev/null
+test "$(probe -o /dev/null -w '%{response_code}' "$origin/api/internal/grants")" = 404
+for port in 443 3333 3334; do
+    openssl s_client -connect "127.0.0.1:$port" -servername "$host" -verify_hostname "$host" -verify_return_error -brief </dev/null 2>&1 | grep 'Verification: OK'
+done
+if [[ $chain == mainnet ]]; then
+    test -s runtime/hydrapool.mainnet.toml.disabled
+    test -s runtime/bitcoin.mainnet.conf.disabled
+    test -z "$(ss -ltnH '( sport = :8332 or sport = :8333 or sport = :3336 or sport = :3337 )')"
+    echo "Mainnet held offline."
+    exit
+fi
+systemctl is-active --quiet bitaxe-core-regtest
+systemctl is-active --quiet regtest-stop.timer
+runtime/bitcoin-31.1/bin/bitcoin-cli -regtest -datadir=/var/lib/bitaxe-core-regtest getblockchaininfo | jq -e 'select(.chain=="regtest" and .initialblockdownload==false)|{chain,blocks}'
+curl --fail --silent http://127.0.0.1:8080/healthz >/dev/null
+probe --fail "$origin/reference/account-creation.html" >/dev/null
+probe --fail "$origin/reference/signup-bridge.js" >/dev/null
+for service in management hydrapool gate-authority reference-service pool-adapter front postgres; do
+    name="bitaxe-$service"
+    test "$(docker inspect --format '{{.State.Running}}' "$name")" = true
+    docker inspect --format '{{.Name}} {{.Config.Image}} {{.Image}}' "$name"
+done

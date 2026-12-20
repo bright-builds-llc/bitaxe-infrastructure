@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Allow only DNS-01 TXT updates under the environment's challenge name.
+set -euo pipefail
+export AWS_DEFAULT_REGION=us-east-2
+# The backticks delimit JMESPath literals.
+# shellcheck disable=SC2016
+zone=$(aws route53 list-hosted-zones-by-name --dns-name bitaxe.brightbuildsllc.us --query 'HostedZones[?Name==`bitaxe.brightbuildsllc.us.` && Config.PrivateZone==`false`].Id' --output text)
+[[ $zone =~ ^/hostedzone/[A-Z0-9]+$ ]]
+for chain in regtest mainnet; do
+    role=$(aws cloudformation describe-stack-resource --stack-name "bitaxe-staging-$chain" --logical-resource-id Role --query StackResourceDetail.PhysicalResourceId --output text)
+    [[ $role == "bitaxe-staging-$chain-Role-"* ]]
+    policy=$(jq -n --arg zone "arn:aws:route53:::${zone#/}" --arg challenge "_acme-challenge.$chain.bitaxe.brightbuildsllc.us" '
+      {Version:"2012-10-17",Statement:[
+      {Effect:"Allow",Action:["route53:ListHostedZones","route53:ListHostedZonesByName"],Resource:"*"},
+      {Effect:"Allow",Action:"route53:GetChange",Resource:"arn:aws:route53:::change/*"},
+      {Effect:"Allow",Action:"route53:ChangeResourceRecordSets",Resource:$zone,Condition:{"ForAllValues:StringEquals":{
+      "route53:ChangeResourceRecordSetsNormalizedRecordNames":[$challenge],
+      "route53:ChangeResourceRecordSetsRecordTypes":["TXT"],
+      "route53:ChangeResourceRecordSetsActions":["UPSERT","DELETE"]}}}]}')
+    aws iam put-role-policy --role-name "$role" --policy-name staging-certificate --policy-document "$policy"
+done

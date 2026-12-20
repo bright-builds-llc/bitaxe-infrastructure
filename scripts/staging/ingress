@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+host=$(cat runtime/hostname)
+[[ $host == "$(cat chain).bitaxe.brightbuildsllc.us" ]]
+export DEBIAN_FRONTEND=noninteractive
+apt-get install -y certbot python3-certbot-dns-route53 nginx libnginx-mod-stream >ingress-install.log 2>&1
+certbot certonly --non-interactive --agree-tos --register-unsafely-without-email --dns-route53 -d "$host" >certbot.log 2>&1
+cert=/etc/letsencrypt/live/$host
+install -d /etc/nginx/bitaxe-stream
+if ! grep -q 'bitaxe-stream' /etc/nginx/nginx.conf; then
+    echo 'stream { include /etc/nginx/bitaxe-stream/*.conf; }' >>/etc/nginx/nginx.conf
+fi
+for mapping in 3333:3336 3334:3337; do
+    cat >"/etc/nginx/bitaxe-stream/${mapping%:*}.conf" <<STREAM
+server {
+    listen ${mapping%:*} ssl;
+    ssl_certificate $cert/fullchain.pem;
+    ssl_certificate_key $cert/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    proxy_pass 127.0.0.1:${mapping#*:};
+    proxy_timeout 120s;
+}
+STREAM
+done
+cat >/etc/nginx/sites-available/bitaxe <<SITE
+server {
+    listen 443 ssl;
+    server_name $host;
+    ssl_certificate $cert/fullchain.pem;
+    ssl_certificate_key $cert/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log off;
+    add_header Referrer-Policy no-referrer always;
+    client_max_body_size 128k;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection "upgrade";
+    location ~* ^/api/internal { return 404; }
+    location ~ ^/(reference/|account-creation/|dist/reference-page/|v0/|\.well-known/|policies/|terms$|privacy$) {
+        proxy_buffering off;
+        proxy_read_timeout 20m;
+        proxy_pass http://127.0.0.1:8080;
+    }
+    location / { proxy_pass http://127.0.0.1:8787; }
+}
+SITE
+ln -sf /etc/nginx/sites-available/bitaxe /etc/nginx/sites-enabled/bitaxe
+printf '#!/bin/sh\nsystemctl reload nginx\n' >/etc/letsencrypt/renewal-hooks/deploy/bitaxe
+chmod +x /etc/letsencrypt/renewal-hooks/deploy/bitaxe
+nginx -t
+systemctl reload nginx
+curl --retry 6 --retry-delay 1 --retry-connrefused --fail --silent --resolve "$host:443:127.0.0.1" "https://$host/api/health"
+test "$(curl --silent --resolve "$host:443:127.0.0.1" -o /dev/null -w '%{response_code}' "https://$host/api/internal/grants")" = 404

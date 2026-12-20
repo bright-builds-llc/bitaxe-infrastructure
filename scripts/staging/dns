@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Refresh only our two records from the running CloudFormation hosts.
+set -euo pipefail
+export AWS_DEFAULT_REGION=us-east-2
+# The backticks delimit JMESPath literals.
+# shellcheck disable=SC2016
+zone=$(aws route53 list-hosted-zones-by-name --dns-name bitaxe.brightbuildsllc.us --query 'HostedZones[?Name==`bitaxe.brightbuildsllc.us.` && Config.PrivateZone==`false`].Id' --output text)
+[[ $zone =~ ^/hostedzone/[A-Z0-9]+$ ]]
+action=${1:-publish}
+[[ $action == publish || $action == withdraw ]] || exit 2
+chains=(regtest mainnet)
+if [[ $# -eq 2 ]]; then
+    [[ $2 == regtest || $2 == mainnet ]] || exit 2
+    chains=("$2")
+fi
+operation=UPSERT
+if [[ $action == withdraw ]]; then operation=DELETE; fi
+for chain in "${chains[@]}"; do
+    host=$(aws cloudformation describe-stacks --stack-name "bitaxe-staging-$chain" --query "Stacks[0].Outputs[?OutputKey=='HostId'].OutputValue | [0]" --output text)
+    [[ $host =~ ^i-[0-9a-f]+$ ]]
+    ip=$(aws ec2 describe-instances --instance-ids "$host" --filters Name=instance-state-name,Values=running --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
+    [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+    record="$chain.bitaxe.brightbuildsllc.us."
+    change=$(jq -cn --arg op "$operation" --arg record "$record" --arg ip "$ip" '{Changes:[{Action:$op,ResourceRecordSet:{Type:"A",TTL:60,Name:$record,ResourceRecords:[{Value:$ip}]}}]}')
+    id=$(aws route53 change-resource-record-sets --hosted-zone-id "$zone" --change-batch "$change" --query ChangeInfo.Id --output text)
+    aws route53 wait resource-record-sets-changed --id "$id"
+    echo "$chain $action complete"
+done

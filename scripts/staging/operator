@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Open the private regtest endpoints to one current operator client.
+set -euo pipefail
+export AWS_DEFAULT_REGION=us-east-2
+op=${1:?open or close}
+[[ $op == open || $op == close ]] || exit 2
+group=$(aws cloudformation describe-stack-resource --stack-name bitaxe-staging-regtest --logical-resource-id Firewall --query StackResourceDetail.PhysicalResourceId --output text)
+[[ $group =~ ^sg-[a-f0-9]+$ ]]
+ids=$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$group" --output json | jq -r '.SecurityGroupRules[] | select(.Description=="bitaxe-regtest-operator") | .SecurityGroupRuleId')
+if [[ -n $ids ]]; then
+    while read -r id; do
+        aws ec2 revoke-security-group-ingress --group-id "$group" --security-group-rule-ids "$id" --query Return
+    done <<<"$ids"
+fi
+case $op in
+open)
+    ip=$(curl -4fsS https://checkip.amazonaws.com)
+    [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+    rules=$(jq -nc --arg cidr "$ip/32" '[443,3333,3334] | map({IpProtocol:"tcp",FromPort:.,ToPort:.,IpRanges:[{CidrIp:$cidr,Description:"bitaxe-regtest-operator"}]})')
+    aws ec2 authorize-security-group-ingress --group-id "$group" --ip-permissions "$rules" --query Return
+    ;;
+close) ;;
+*) exit 2 ;;
+esac

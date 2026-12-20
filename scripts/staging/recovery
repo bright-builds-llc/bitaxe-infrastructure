@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Run only after a completed synthetic browser journey with no other clients.
+set -euo pipefail
+cd /opt/bitaxe
+[[ $(cat chain) == regtest ]]
+grep -qx MAIL_MODE=local runtime/management.env
+sql() { docker exec bitaxe-postgres psql -X -U postgres -qAt -v ON_ERROR_STOP=1 -d "regtest_$1" -c "$2"; }
+counts() {
+    sql relying 'SELECT count(*) FROM relying_service.pass_consumptions; SELECT count(*) FROM relying_service.action_execution_intents;'
+    sql adapter "SELECT count(*) FROM pool_adapter.accepted_work_outbox WHERE delivery_state='acknowledged';"
+    python3 - <<'PY'
+import sqlite3
+db=sqlite3.connect('file:data/management/management.sqlite?mode=ro',uri=True)
+for query in ("SELECT count(*) FROM grants WHERE consumed=1","SELECT count(*) FROM accounts","SELECT count(*) FROM outbox WHERE id LIKE 'action_%'"):
+    print(db.execute(query).fetchone()[0])
+PY
+}
+before=$(counts)
+[[ $(head -1 <<<"$before") -gt 0 ]]
+docker stop bitaxe-front bitaxe-reference-service bitaxe-pool-adapter bitaxe-gate-authority >/dev/null
+trap 'docker start bitaxe-gate-authority bitaxe-pool-adapter bitaxe-reference-service bitaxe-front >/dev/null' EXIT
+curl -fsS http://127.0.0.1:8787/api/health | jq -e .ok >/dev/null
+test "$(docker inspect --format '{{.State.Running}}' bitaxe-hydrapool)" = true
+docker restart bitaxe-management bitaxe-postgres >/dev/null
+for _ in {1..30}; do
+    if docker exec bitaxe-postgres pg_isready -U postgres >/dev/null; then break; fi
+    sleep 1
+done
+docker start bitaxe-gate-authority bitaxe-pool-adapter bitaxe-reference-service bitaxe-front >/dev/null
+trap - EXIT
+curl --retry 15 --retry-all-errors --retry-delay 1 --silent --fail http://127.0.0.1:8080/healthz >/dev/null
+# Repeat the private delivery for an already consumed test action. No code is read.
+python3 - <<'PY'
+import json,sqlite3,urllib.request,urllib.error
+from pathlib import Path
+db=sqlite3.connect('file:data/management/management.sqlite?mode=ro',uri=True)
+ref,key=db.execute("SELECT ref,thumbprint FROM grants WHERE consumed=1 AND email LIKE '%@example.invalid' ORDER BY rowid DESC LIMIT 1").fetchone()
+def post(route, body, headers):
+    req=urllib.request.Request("http://127.0.0.1:8787/api/"+route,json.dumps(body).encode(),{"Content-Type":"application/json",**headers})
+    with urllib.request.urlopen(req,timeout=5) as response:
+        return json.load(response)
+secret=Path('runtime/grant.secret').read_text().strip()
+if not post("internal/grants",{"actionReference":ref,"claimantKeyThumbprint":key},{"Authorization":"Bearer "+secret})["accepted"]:
+    raise SystemExit("Grant delivery was not acknowledged")
+try:
+    post("signup/challenge",{"actionReference":ref},{"Origin":"https://"+Path('runtime/hostname').read_text().strip()})
+except urllib.error.HTTPError as error:
+    if error.code != 403: raise
+else:
+    raise SystemExit("Replayed signup was available")
+PY
+sleep 3
+after=$(counts)
+[[ $after == "$before" ]]
+echo "Durable counts unchanged after restart and callback replay. Consumed signup refused."
+printf '%s\n' "$after" | jq -s '{passes:.[0],actions:.[1],acknowledgements:.[2],consumed:.[3],accounts:.[4],pendingVerificationMessages:.[5]}'

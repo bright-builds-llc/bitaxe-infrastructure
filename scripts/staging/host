@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Send a non-secret operator command only to this stack's host.
+set -euo pipefail
+chain=${1:?expected regtest or mainnet}
+[[ $chain == regtest || $chain == mainnet ]] || exit 2
+export AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-2}
+host=$(aws cloudformation describe-stacks --stack-name "bitaxe-staging-$chain" --query "Stacks[0].Outputs[?OutputKey=='HostId'].OutputValue | [0]" --output text)
+[[ $host =~ ^i-[0-9a-f]+$ ]] || exit 1
+payload=$(cat)
+command=$(jq -cn --arg body "$payload" --arg chain "$chain" '{commands:["#!/usr/bin/env bash","set -euo pipefail","cd /opt/bitaxe","test \"$(cat chain)\" = "+$chain,$body], executionTimeout:["3600"]}')
+id=$(aws ssm send-command --instance-ids "$host" --document-name AWS-RunShellScript --parameters "$command" --query Command.CommandId --output text)
+for _ in {1..720}; do
+    sleep 5
+    result=$(aws ssm get-command-invocation --instance-id "$host" --command-id "$id" --output json)
+    state=$(jq -r .Status <<<"$result")
+    case "$state" in
+    Pending | InProgress | Delayed) continue ;;
+    Success)
+        jq -r .StandardOutputContent <<<"$result"
+        exit 0
+        ;;
+    *)
+        jq -r '.Status, .StandardOutputContent, .StandardErrorContent' <<<"$result" >&2
+        exit 1
+        ;;
+    esac
+done
+echo "Timed out waiting on SSM command $id" >&2
+exit 1

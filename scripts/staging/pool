@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Run as root after staging/bitcoin and staging/build-pool on the same isolated host.
+set -euo pipefail
+umask 077
+cd /opt/bitaxe
+chain=$(<chain)
+[[ $chain == regtest || $chain == mainnet ]] || exit 2
+install -d -m 700 runtime
+
+# The solo split rejects donation settings. Both destinations must be distinct.
+render_profile() {
+    cat <<CONF
+[store]
+path = "/data/pool.db"
+pplns_ttl_days = 7
+
+[stratum]
+hostname = "127.0.0.1"
+port = 3336
+mode = "hydrapool"
+network = "$network"
+start_difficulty = $minimum
+minimum_difficulty = $minimum
+maximum_difficulty = $maximum
+regtest_scaled_difficulty = $scaled
+ignore_difficulty = $scaled
+solo_address = "$miner"
+bootstrap_address = "$miner"
+solo_split = true
+fee = 210
+fee_address = "$service"
+zmqpubhashblock = "tcp://127.0.0.1:28332"
+version_mask = "1fffe000"
+difficulty_multiplier = 1.0
+pool_signature = "BWG-Hydra"
+max_connections = 16
+wait_for_chain_sync = false
+block_submission_timeout_ms = 2000
+
+[bitcoinrpc]
+url = "http://127.0.0.1:$rpc_port/"
+
+[logging]
+console = true
+level = "info"
+stats_dir = "/data/stats"
+
+[api]
+hostname = "127.0.0.1"
+port = 46884
+CONF
+}
+
+if [[ $chain == mainnet ]]; then
+    # Invalid placeholders and no credentials. Never start the mainnet pool here.
+    network=main
+    rpc_port=8332
+    minimum=4096
+    maximum=4096
+    scaled=false
+    miner=REQUIRED_APPROVED_BOOTSTRAP_ADDRESS
+    service=REQUIRED_APPROVED_SERVICE_ADDRESS
+    render_profile >runtime/hydrapool.mainnet.toml.disabled
+    echo 'Hydrapool mainnet template prepared offline. Startup disabled.'
+    exit 0
+fi
+
+network=regtest
+rpc_port=18443
+minimum=1
+maximum=4
+# The adapter checks advertised share targets. Never scale outside isolated regtest.
+scaled=true
+exec 9>runtime/bitcoin.lock
+flock -x 9
+systemctl is-active --quiet bitaxe-core-regtest
+cli=(runtime/bitcoin-31.1/bin/bitcoin-cli -regtest -datadir=/var/lib/bitaxe-core-regtest -rpcclienttimeout=30)
+"${cli[@]}" getblockchaininfo | jq -e '.chain == "regtest" and .blocks >= 132 and .initialblockdownload == false' >/dev/null
+miner=$(<runtime/miner.address)
+service=$(<runtime/service.address)
+[[ $miner != "$service" ]] || exit 1
+for address in "$miner" "$service"; do
+    [[ $address =~ ^bcrt1q[a-z0-9]{38}$ ]] || exit 1
+    "${cli[@]}" -rpcwallet=staging getaddressinfo "$address" | jq -e '.ismine' >/dev/null
+done
+test -s runtime/pool.env
+image=bitaxe-hydrapool:10ca404aee73eaa1a91dee2baac234f5ae2d5019
+name=bitaxe-hydrapool
+docker image inspect "$image" >/dev/null
+install -d -m 700 -o 1000 -g 1000 data/pool
+render_profile >runtime/pool.toml.new
+chown root:1000 runtime/pool.toml.new
+chmod 640 runtime/pool.toml.new
+mv runtime/pool.toml.new runtime/pool.toml
+if docker container inspect "$name" >/dev/null 2>&1; then
+    [[ $(docker inspect --format '{{index .Config.Labels "bitaxe.chain"}}' "$name") == regtest ]] || exit 1
+    docker stop --time 30 "$name" >/dev/null
+    docker rm "$name" >/dev/null
+fi
+docker run --detach --pull never --name "$name" --label bitaxe.chain=regtest \
+    --restart unless-stopped --network host --env-file runtime/pool.env \
+    --user 1000:1000 --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
+    --cap-drop ALL --security-opt no-new-privileges --log-opt max-size=10m --log-opt max-file=3 \
+    --mount "type=bind,src=$PWD/data/pool,dst=/data" \
+    --mount "type=bind,src=$PWD/runtime/pool.toml,dst=/pool.toml,readonly" \
+    "$image" --config /pool.toml >/dev/null
+
+# Establish an ordinary Stratum session and require a proposal-checked job.
+# No shares or blocks are submitted. Keep addresses out of command output.
+python3 - <<'PY'
+import json
+import socket
+import time
+from pathlib import Path
+
+miner = Path("runtime/miner.address").read_text().strip()
+requests = [
+    {"id": 1, "method": "mining.subscribe", "params": ["staging-probe/1"]},
+    {"id": 2, "method": "mining.authorize", "params": [miner + ".probe", "x"]},
+]
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    try:
+        with socket.create_connection(("127.0.0.1", 3336), timeout=5) as sock:
+            for request in requests:
+                sock.sendall((json.dumps(request) + "\n").encode())
+            authorized = scaled = job = False
+            with sock.makefile("rb") as stream:
+                for line in stream:
+                    msg = json.loads(line)
+                    if msg.get("id") == 2:
+                        authorized = msg.get("result") is True
+                    if msg.get("method") == "mining.set_difficulty":
+                        scaled = 0 < msg["params"][0] <= 4e-10
+                    if msg.get("method") == "mining.notify":
+                        job = len(msg["params"]) == 9
+                    if authorized and scaled and job:
+                        print("Hydrapool authorized a test worker and returned scaled regtest work.")
+                        raise SystemExit(0)
+                    if time.monotonic() >= deadline:
+                        break
+    except (ConnectionError, TimeoutError):
+        pass
+    time.sleep(1)
+raise SystemExit("Hydrapool did not return authorized scaled work within the readiness window")
+PY
+[[ $(docker inspect --format '{{.State.Running}}' "$name") == true ]] || exit 1
