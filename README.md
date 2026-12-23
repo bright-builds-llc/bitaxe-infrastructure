@@ -42,6 +42,10 @@ scripts/staging/host mainnet <scripts/staging/health
 scripts/staging/power stop mainnet
 ```
 
+## Supervised USB updates
+
+Prefer the [application-only USB operator tool](scripts/usb-update/README.md) for the two registered development boards. It defaults to read-only preflight and uses ESP32-S3 automatic bootloader entry on an authorized update. It preserves Wi-Fi OTA button protection. The USB write path has only offline test evidence so far.
+
 ## Regtest journey
 
 **CPU workers only.** Keep ASICs off the scaled regtest listeners. Use the [isolated transport preflight](scripts/preflight/README.md) for the two simulated board profiles and [viewer access](scripts/preflight/access.md) for a second network.

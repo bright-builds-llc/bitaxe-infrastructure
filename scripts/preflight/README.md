@@ -34,6 +34,17 @@ scripts/preflight/build-test-image
 
 Check the archive in the firmware checkout under `build/m2/isolated-preflight`. The build requires a clean pinned source clone. An optional first argument supplies the previously verified dependency lock. Keep the archive, including its public trust inputs and SHA256SUMS. The scripts refuse to overwrite existing trust or build outputs. If the signer changes, retain the old material separately and rebuild.
 
+## Physical fleet image revisions
+
+The original transport image did not start its monitoring task on the physical boards. For reproducible relay builds, set `BWG_TEST_BOARD` only for the build command. Reuse the approved public inputs from the same staging deployment. The optional lock argument points to the saved ESP-IDF dependency lock.
+
+```bash
+BWG_TEST_BOARD=601 scripts/preflight/build-test-image ../bitaxe-esp-miner-c/build/m2/isolated-preflight/dependencies.lock
+BWG_TEST_BOARD=205 scripts/preflight/build-test-image ../bitaxe-esp-miner-c/build/m2/isolated-preflight/dependencies.lock
+```
+
+The Gamma archive is `build/m2/relay-b3b18c88`. The Ultra archive is `build/m2/relay-1a823d2b`. The Ultra rejected the first relay build at startup and rolled back, so keep the revisions separate. Check the actual rebuilt hashes. These commands build offline and do not install firmware. The browser transport rehearsal below still pins the original two-board transport image. Gate acceptance on the new relay builds requires fresh verification with matching image pins.
+
 ## Repeatable browser rehearsal
 
 ```bash

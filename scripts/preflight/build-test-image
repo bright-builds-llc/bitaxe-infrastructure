@@ -11,10 +11,20 @@ if [[ $# == 1 ]]; then
 fi
 cd "$(dirname "$0")/../.."
 fw=$(cd ../bitaxe-esp-miner-c && pwd -P)
-rev=2b43b3897df0148eb119d4ca836c17a270ed15b2
+# Reproduce the two separately admitted relay builds, or the earlier transport image.
+case ${BWG_TEST_BOARD-} in
+'') rev=2b43b3897df0148eb119d4ca836c17a270ed15b2 ;;
+601) rev=b3b18c886fca86c659cad00be37856184e01c4a1 ;;
+205) rev=1a823d2b7527dca3796c454e9f5048f296e646c2 ;;
+*)
+    echo "BWG_TEST_BOARD must be 601 or 205 when supplied." >&2
+    exit 2
+    ;;
+esac
 host=regtest.bitaxe.brightbuildsllc.us
 trust=$PWD/.codex/preflight/trust
 out=$fw/build/m2/isolated-preflight
+if [[ -n ${BWG_TEST_BOARD:-} ]]; then out=$fw/build/m2/relay-${rev:0:8}; fi
 [[ ! -e $out ]] || {
     echo "Archive exists. Preserve it before rebuilding." >&2
     exit 1
