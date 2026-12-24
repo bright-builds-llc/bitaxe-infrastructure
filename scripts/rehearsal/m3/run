@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# No AWS, user profiles, real mail, persistent data or serial devices.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../../.."
+export M3_TMP
+M3_TMP=$(mktemp -d /tmp/fleet-m3.XXXXXXXX)
+cleanup() {
+    if [[ -n ${cluster:-} ]]; then docker rm -fv "$cluster" >/dev/null; fi
+    rm -rf -- "$M3_TMP"
+}
+trap cleanup EXIT
+unset PGHOSTADDR PGSERVICE PGDATABASE PGSSLMODE PGOPTIONS
+export PGPORT PGUSER PGPASSWORD PGHOST=127.0.0.1
+PGUSER=m3_$(openssl rand -hex 16)
+PGPASSWORD=$(openssl rand -hex 32)
+printf 'POSTGRES_USER=%s\nPOSTGRES_PASSWORD=%s\n' "$PGUSER" "$PGPASSWORD" >"$M3_TMP/database.env"
+cluster=$(docker run -d --rm --env-file "$M3_TMP/database.env" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data postgres:16-alpine)
+PGPORT=$(docker port "$cluster" 5432/tcp | cut -d: -f2)
+for _ in {1..60}; do
+    if pg_isready -q -d postgres; then break; fi
+    sleep 0.5
+done
+for name in authority relying adapter; do createdb "${PGUSER}_$name"; done
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=regtest.bitaxe.brightbuildsllc.us \
+    -addext 'subjectAltName=DNS:regtest.bitaxe.brightbuildsllc.us,IP:127.0.0.1' \
+    -keyout "$M3_TMP/key" -out "$M3_TMP/cert" 2>"$M3_TMP/openssl.log"
+if [[ ${1:-} == --simulate-delivery ]]; then
+    export BWG_TEST_EXECUTABLE
+    BWG_TEST_EXECUTABLE=$(cd ../bitaxe-turnstile-system && cargo test --example regtest-threshold --no-run --message-format=json |
+        jq -r 'select(.target.name=="regtest-threshold" and .executable!=null)|.executable')
+    [[ -x $BWG_TEST_EXECUTABLE ]]
+elif [[ $# -ne 0 ]]; then
+    echo "Expected no arguments or --simulate-delivery" >&2
+    exit 2
+else
+    unset BWG_TEST_EXECUTABLE
+fi
+bun --no-env-file scripts/rehearsal/m3/services.mjs

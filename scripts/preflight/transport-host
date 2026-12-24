@@ -1,66 +1,172 @@
 #!/usr/bin/env bash
-# SSM body. The local runner prefixes only public files and the operation.
+# SSM body. Only public inputs arrive from the operator. Never transmit the adapter secret.
 set -euo pipefail
 umask 077
 cd /opt/bitaxe
-[[ $(cat chain) == regtest && $(cat runtime/hostname) == regtest.bitaxe.brightbuildsllc.us ]]
-[[ $(cat runtime/gate.revision) == 058b913d326991b3c65d6eb74603af880ce2b986 ]]
+[[ $(cat chain) == regtest && $(cat runtime/hostname) == regtest.bitaxe.brightbuildsllc.us ]] || exit 1
 exec 9>runtime/preview.lock
 flock -n 9
-names=(bitaxe-preview-front bitaxe-preview-adapter bitaxe-preview-pool)
+names=(bitaxe-preview-front bitaxe-preview-adapter bitaxe-preview-pool bitaxe-preview-reference)
+
+# Never reconnect a live challenge or credential to the ordinary CPU backend.
+# No challenge ids, credentials, claimant keys or account data leave Postgres.
+require_setting() {
+    # Match one exact non-secret value. Never print the container environment.
+    docker inspect -f '{{json .Config.Env}}' "$1" | jq -e --arg setting "$2" 'index($setting)!=null' >/dev/null
+}
+remaining() {
+    docker exec bitaxe-postgres psql -X -U postgres -qAt -v ON_ERROR_STOP=1 -d "regtest_$1" \
+        -c "SELECT GREATEST(0, max(expires_at_unix_seconds) - floor(extract(epoch FROM now()))) FROM $2"
+}
+wait_until_expired() {
+    local challenges sessions
+    for _ in {1..94}; do
+        challenges=$(remaining authority 'gate_authority.work_challenges WHERE work_requirement = 70368744177664')
+        sessions=$(remaining adapter pool_adapter.stratum_sessions)
+        [[ $challenges =~ ^[0-9]+$ && $sessions =~ ^[0-9]+$ ]] || exit 1
+        if ((challenges == 0 && sessions == 0)); then return 0; fi
+        sleep 10
+    done
+    echo "Renewal or lease still active. Keep access closed and retry transport close." >&2
+    exit 1
+}
 restore() {
+    local mode name
+    mode=$(cat runtime/preview.active)
+    [[ $mode == earned || $mode == open ]] || exit 1
     for name in "${names[@]}"; do
         if docker container inspect "$name" >/dev/null 2>&1; then
-            [[ $(docker inspect -f '{{index .Config.Labels "bitaxe.preview"}}' "$name") == regtest ]]
+            [[ $(docker inspect -f '{{index .Config.Labels "bitaxe.preview"}}' "$name") == regtest ]] || exit 1
             docker rm -f "$name" >/dev/null
         fi
     done
+    if [[ $mode == earned ]]; then
+        # Resume durable delivery with issuance disabled before draining old leases.
+        grep -qx BWG_RENEWAL_STARTS=0 runtime/reference-service.env
+        require_setting bitaxe-reference-service BWG_RENEWAL_STARTS=0
+        docker start bitaxe-reference-service >/dev/null
+        wait_until_expired
+    fi
     docker start bitaxe-hydrapool bitaxe-pool-adapter bitaxe-front >/dev/null
-    rm -f runtime/preview.active
+    unlink runtime/preview.active
 }
 if [[ ${operation:?expected preview operation} == close ]]; then
     if [[ -e runtime/preview.active ]]; then restore; fi
     exit 0
 fi
-[[ $operation == open && ! -e runtime/preview.active ]]
+
+[[ ($operation == open || $operation == earned) && ! -e runtime/preview.active ]] || exit 1
+revision=$(cat runtime/gate.revision)
+[[ $revision =~ ^[0-9a-f]{40}$ ]] || exit 1
+legacy=058b913d326991b3c65d6eb74603af880ce2b986
+case "${profile:?expected profile}" in
+current) [[ $revision != "$legacy" ]] || exit 1 ;;
+historical) [[ $revision == "$legacy" && $operation == open ]] || exit 1 ;;
+*) exit 2 ;;
+esac
 grep -qx MAIL_MODE=local runtime/management.env
+require_setting bitaxe-management MAIL_MODE=local
+if [[ $profile == current ]]; then require_setting bitaxe-reference-service BWG_RENEWAL_STARTS=0; fi
 grep -qx BWG_SPLIT_NETWORK=regtest runtime/pool-adapter.env
-for name in bitaxe-front bitaxe-hydrapool bitaxe-pool-adapter; do
-    [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]]
+grep -qx BWG_SPLIT_BPS=210 runtime/pool-adapter.env
+image="bitaxe-gate:$revision"
+image_id=$(docker image inspect -f '{{.Id}}' "$image")
+for name in bitaxe-front bitaxe-hydrapool bitaxe-pool-adapter bitaxe-reference-service bitaxe-gate-authority bitaxe-management; do
+    [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]] || exit 1
+    if [[ $name != bitaxe-hydrapool && $name != bitaxe-management ]]; then
+        [[ $(docker inspect -f '{{.Image}}' "$name") == "$image_id" ]] || exit 1
+    fi
 done
 printf %s "${page:?expected public configuration}" | base64 -d >runtime/preview.json
 printf %s "${pool:?expected test fixture}" | base64 -d >runtime/preview.mjs
-# Keep the pinned Gate executable. Mount the reviewed preview markup with a test warning.
-docker cp bitaxe-front:/app/reference/account-creation.html runtime/preview.html
-sed -i 's/label, input, button {/label, input, button:not([hidden]) {/; /<main>/a\      <p role="note">Isolated transport test. Simulated reward amounts only. Every submission is rejected. No credit, signup or payout.</p>' runtime/preview.html
-grep -Fq 'button:not([hidden])' runtime/preview.html
-grep -Fq 'Isolated transport test' runtime/preview.html
+[[ ${digest:?expected checksum} =~ ^[a-f0-9]{64}$ ]] || exit 1
+printf '%s  runtime/preview.mjs\n' "$digest" | sha256sum --check --status
+jq -e --slurpfile base runtime/page.json --arg revision "$revision" '
+    .authorityTrust==$base[0].authorityTrust and .provenance.appVersion==$revision and
+    $base[0].provenance.appVersion==$revision and
+    ([.workers[].maybeBoard.revision] | sort)==["205","601"] and
+    (has("maybeStandardWorker")|not) and (has("maybeManagementRenewal")|not)
+' runtime/preview.json >/dev/null
+
+port=3340
+extra=()
+secret=()
+if [[ $operation == earned ]]; then
+    [[ ${board:?expected board} == 601 || $board == 205 ]] || exit 1
+    grep -Fqx BWG_RENEWAL_ORIGIN=http://127.0.0.1:3001 runtime/management.env
+    require_setting bitaxe-management BWG_RENEWAL_ORIGIN=http://127.0.0.1:3001
+    grep -qx BWG_RENEWAL_STARTS=0 runtime/reference-service.env
+    grep -qx BWG_SPLIT_NETWORK=regtest runtime/reference-service.env
+    grep -Fqx BWG_RENEWAL_URL=http://127.0.0.1:8787/api/internal/renewals runtime/reference-service.env
+    grep '^BWG_ALLOWED_ACTION_POLICIES=' runtime/gate-authority.env | cut -d= -f2 | tr ',' '\n' | grep -x subscription_renewal_v1 >/dev/null
+    if grep -q '^BWG_EXPECTED_HASHES_OVERRIDE=' runtime/{reference-service,gate-authority}.env; then exit 1; fi
+    jq --arg board "$board" '.workers |= map(select(.maybeBoard.revision==$board)) |
+        .maybeManagementRenewal=true | del(.maybeManagementSignup)' runtime/preview.json >runtime/earned.json
+    mv runtime/earned.json runtime/preview.json
+    printf '%s\n' '<main>Isolated renewal test only. <a href="/reference/subscription-renewal.html">Renew account</a></main>' \
+        '<script type="application/json" id="bwg-reference-config">null</script>' >runtime/preview.html
+    port=3341
+    if [[ -e runtime/preview-report.json ]]; then
+        mv runtime/preview-report.json "runtime/preview-report-$(date +%s).json"
+    fi
+    install -m 600 -o 1000 -g 1000 /dev/null runtime/preview-report.json
+    BWG_POOL_UPSTREAM_PASSWORD=$(openssl rand -hex 32)
+    export BWG_POOL_UPSTREAM_PASSWORD
+    secret=(-e BWG_POOL_UPSTREAM_PASSWORD)
+    extra=(-v "$PWD/runtime/preview-report.json:/run/bwg-earned-report.json" -e "BWG_EARNED_BOARD=$board" -e "MINER_ADDRESS=$(cat runtime/miner.address)" -e "SERVICE_ADDRESS=$(cat runtime/service.address)")
+else
+    docker cp bitaxe-front:/app/reference/account-creation.html runtime/preview.html
+    sed -i 's/label, input, button {/label, input, button:not([hidden]) {/; /<main>/a\      <p role="note">Isolated transport test. Simulated reward amounts only. Every submission is rejected. No credit, signup or payout.</p>' runtime/preview.html
+    grep -Fq 'button:not([hidden])' runtime/preview.html
+    grep -Fq 'Isolated transport test' runtime/preview.html
+fi
 chmod 644 runtime/preview.{json,mjs,html}
-jq -e --slurpfile base runtime/page.json '.authorityTrust==$base[0].authorityTrust and (.workers|length)==2 and (has("maybeStandardWorker")|not)' runtime/preview.json >/dev/null
 cli=(runtime/bitcoin-31.1/bin/bitcoin-cli -regtest -datadir=/var/lib/bitaxe-core-regtest)
-[[ $("${cli[@]}" getblockchaininfo | jq -r .chain) == regtest ]]
+[[ $("${cli[@]}" getblockchaininfo | jq -r .chain) == regtest ]] || exit 1
 script() {
     "${cli[@]}" validateaddress "$(cat "runtime/$1.address")" | jq -er 'select(.isvalid and (.address | startswith("bcrt1q")))|.scriptPubKey|select(test("^0014[0-9a-f]{40}$"))'
 }
 miner=$(script miner)
 service=$(script service)
-[[ $miner != "$service" ]]
-image="bitaxe-gate:$(cat runtime/gate.revision)"
+[[ $miner != "$service" ]] || exit 1
 run=(docker run --detach --network host --cap-drop ALL --security-opt no-new-privileges --label bitaxe.preview=regtest --log-driver none --restart no)
-# Refuse traffic until all three replacement listeners are in place.
-touch runtime/preview.active
-trap restore ERR
+# No preview process restarts on boot. The marker guards recovery after interruption.
+printf '%s\n' "$operation" >runtime/preview.active
+trap restore EXIT
 docker stop bitaxe-front bitaxe-pool-adapter bitaxe-hydrapool >/dev/null
+active=$(ss -lntH 'sport = :3336 or sport = :3340 or sport = :3341')
+[[ -z $active ]] || exit 1
 "${run[@]}" --name "${names[2]}" -v "$PWD/chain:/run/bwg-chain:ro" -v "$PWD/runtime/preview.mjs:/app/preview.mjs:ro" \
-    -e BWG_SPLIT_NETWORK=regtest -e "MINER_SCRIPT=$miner" -e "SERVICE_SCRIPT=$service" "$image" bun preview.mjs >/dev/null
+    -e BWG_SPLIT_NETWORK=regtest -e "MINER_SCRIPT=$miner" -e "SERVICE_SCRIPT=$service" \
+    ${extra[@]+"${extra[@]}"} ${secret[@]+"${secret[@]}"} "$image" bun preview.mjs >/dev/null
 "${run[@]}" --name "${names[1]}" --env-file runtime/pool-adapter.env \
-    -e BWG_POOL_UPSTREAM_STRATUM_ADDRESS=127.0.0.1:3340 "$image" pool-adapter >/dev/null
+    ${secret[@]+"${secret[@]}"} -e BWG_POOL_UPSTREAM_STRATUM_ADDRESS=127.0.0.1:"$port" "$image" pool-adapter >/dev/null
+unset BWG_POOL_UPSTREAM_PASSWORD
+if [[ $operation == earned ]]; then
+    docker stop bitaxe-reference-service >/dev/null
+    "${run[@]}" --name "${names[3]}" --env-file runtime/reference-service.env \
+        -e BWG_RENEWAL_STARTS=1 "$image" reference-service >/dev/null
+else
+    unset 'names[3]'
+fi
 "${run[@]}" --name "${names[0]}" --env-file runtime/front.env -v "$PWD/runtime/preview.html:/app/reference/account-creation.html:ro" -v "$PWD/runtime/preview.json:/app/page.json:ro" \
     "$image" bun scripts/serve-gate-origin.ts >/dev/null
 sleep 3
 for name in "${names[@]}"; do
-    [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]]
+    [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]] || exit 1
 done
 curl --silent --fail http://127.0.0.1:8080/healthz >/dev/null
-[[ -n $(ss -lntH 'sport = :3340') && -z $(ss -lntH 'sport = :3336') ]]
-echo "Isolated zero-credit transport ready."
+active=$(ss -lntH "sport = :$port")
+ordinary=$(ss -lntH 'sport = :3336')
+[[ -n $active && -z $ordinary ]] || exit 1
+status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/reference/subscription-renewal.html)
+if [[ $operation == earned ]]; then
+    [[ $status == 200 ]] || exit 1
+    require_setting bitaxe-preview-reference BWG_RENEWAL_STARTS=1
+    jq -e --arg board "$board" '.difficulty==(if $board=="601" then 512 else 256 end) and .sessions==0 and .accepted==0' runtime/preview-report.json >/dev/null
+    echo "Isolated renewal verifier ready."
+else
+    [[ $status == 404 ]] || exit 1
+    echo "Isolated zero-credit transport ready."
+fi
+trap - EXIT

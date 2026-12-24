@@ -2,24 +2,42 @@
 # Supervised operator entry point. Only for private regtest with other clients offline.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-operation=${1:?open or close}
-[[ $operation == open || $operation == close ]] || exit 2
+operation=${1:?open, earned or close}
+[[ $# == 1 ]] || exit 2
+profile=${BWG_PREVIEW_PROFILE-current}
+board=none
+case "$operation" in
+open)
+    [[ $profile == current || $profile == historical ]] || exit 2
+    fixture=pool-gated
+    ;;
+earned)
+    board=${BWG_EARNED_BOARD:?choose 601 or 205}
+    [[ $profile == current && ($board == 601 || $board == 205) ]] || exit 2
+    fixture=pool-earned
+    ;;
+close) ;;
+*) exit 2 ;;
+esac
 # Never expose the scaled CPU pool during either transition.
 scripts/staging/operator close-all
 dir=.codex/preflight
-if [[ $operation == open ]]; then
+if [[ $operation != close ]]; then
     mkdir -p "$dir"
     scripts/staging/host regtest <scripts/preflight/public-lease >"$dir/live.json"
     scripts/staging/host regtest >"$dir/jwks.json" <<'REMOTE'
 jq -ec '.authorityTrust.trustedKeys' runtime/page.json
 REMOTE
     bun scripts/preflight/page.mjs
+    bun build "scripts/preflight/$fixture.mjs" --target=bun --format=esm --outfile="$dir/$fixture.mjs"
 fi
 {
     printf 'operation=%s\n' "$operation"
-    if [[ $operation == open ]]; then
+    if [[ $operation != close ]]; then
+        printf 'profile=%s\nboard=%s\n' "$profile" "$board"
         printf 'page=%s\n' "$(openssl base64 -A -in "$dir/page.json")"
-        printf 'pool=%s\n' "$(openssl base64 -A -in scripts/preflight/pool-gated.mjs)"
+        printf 'pool=%s\n' "$(openssl base64 -A -in "$dir/$fixture.mjs")"
+        printf 'digest=%s\n' "$(openssl dgst -sha256 -r "$dir/$fixture.mjs" | cut -d' ' -f1)"
     fi
     cat scripts/preflight/transport-host
 } | scripts/staging/host regtest

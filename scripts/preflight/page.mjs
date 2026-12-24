@@ -8,11 +8,18 @@ import { verifyWorkerControllerCapability } from "../../../bitaxe-turnstile-syst
 import { WORKER_SERIAL_MANIFEST } from "../../../bitaxe-turnstile-system/web/worker-serial.ts";
 import { parseWorkerDeploymentTrust } from "../../../bitaxe-turnstile-system/web/worker-deployment-trust.ts";
 
+import { profile, verifyImage, verifyIssuer } from "./profiles.mjs";
+
 const root = ".codex/preflight/";
 const firmware = "../bitaxe-esp-miner-c";
-const archive = firmware + "/build/m2/isolated-preflight/";
-const gateCommit = "058b913d326991b3c65d6eb74603af880ce2b986";
-const imageCommit = "2b43b3897df0148eb119d4ca836c17a270ed15b2";
+const selected = profile(process.env.BWG_PREVIEW_PROFILE);
+const { imageCommit } = selected;
+const archive = firmware + "/build/m2/" + selected.archive + "/";
+const gateCommit =
+  selected.archive === "isolated-preflight"
+    ? "058b913d326991b3c65d6eb74603af880ce2b986"
+    : read("scripts/staging/build-gate", "utf8").match(/^revision=([a-f0-9]{40})$/m)?.[1];
+assert(gateCommit);
 const origin = "https://regtest.bitaxe.brightbuildsllc.us";
 const json = (path) => JSON.parse(read(path, "utf8"));
 const pinned = (file) =>
@@ -20,66 +27,68 @@ const pinned = (file) =>
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const git = (...args) =>
   execFileSync("git", ["-C", "../bitaxe-turnstile-system", ...args], { encoding: "utf8" }).trim();
-assert.equal(git("rev-parse", "HEAD:web"), git("rev-parse", gateCommit + ":web"));
-assert.equal(git("rev-parse", "HEAD:scripts"), git("rev-parse", gateCommit + ":scripts"));
-assert.equal(git("rev-parse", "HEAD:conformance"), git("rev-parse", gateCommit + ":conformance"));
-assert.equal(git("status", "--porcelain", "--", "web", "scripts", "conformance"), "");
-assert.equal(read(archive + "COMMIT", "utf8").trim(), imageCommit);
-const sha256Sums = read(archive + "SHA256SUMS", "utf8");
-const manifest = new Map(
-  sha256Sums
-    .trim()
-    .split("\n")
-    .map((l) => l.split("  ").reverse()),
-);
-for (const name of [
-  "esp-miner.elf",
-  "esp-miner.bin",
-  "public-trust/trust.json",
-  "public-trust/capability-601.json",
-  "public-trust/capability-205.json",
-]) {
-  assert.equal(hash(read(archive + name)), manifest.get(name), name);
-}
-const binary = read(archive + "esp-miner.bin");
-assert(binary.includes(Buffer.from(origin.slice(8) + "\0")));
-assert.equal(binary.subarray(176, 208).toString("hex"), manifest.get("esp-miner.elf"));
-for (const file of ["trust.json", "capability-601.json", "capability-205.json"]) {
-  const data = read(archive + "public-trust/" + file);
-  assert(binary.includes(data), "public input missing from firmware");
-  assert(data.equals(read(root + "trust/" + file)), "simulator trust input differs from built firmware");
-}
-const trust = parseWorkerDeploymentTrust(json(archive + "public-trust/trust.json"));
-const owner = JSON.parse(pinned("trust.json"));
-assert.deepEqual(trust.updateAuthority, owner.updateAuthority);
-const live = json(root + "live.json");
-assert.equal(live.issuer, "isolated-regtest");
-assert.equal(live.kid, "isolated-regtest-only");
-assert.equal(trust.workLeaseAuthority.issuer, live.issuer);
-assert.deepEqual(
-  trust.workLeaseAuthority.keys.map(({ kid, x }) => ({ kid, x })),
-  [{ kid: live.kid, x: live.x }],
-);
-const config = buildPageConfig({
-  origin,
-  publicKeys: json(root + "jwks.json"),
-  ownerTrust: trust,
-  imageCommit,
-  sha256Sums,
-  gateCommit,
-});
-for (const worker of config.workers) {
-  const file = "capability-" + worker.maybeBoard.revision + ".json";
-  const bytes = read(archive + "public-trust/" + file);
-  assert(bytes.equals(pinned(file)));
-  const verified = await verifyWorkerControllerCapability(
-    JSON.parse(bytes),
-    WORKER_SERIAL_MANIFEST,
-    trust.updateAuthority.keys,
+export async function admittedPage(publicKeys, live) {
+  assert.equal(git("rev-parse", "HEAD"), gateCommit, "Wrong Gate revision");
+  assert.equal(
+    git("status", "--porcelain", "--", "reference", "web", "scripts", "conformance", "src", "migrations"),
+    "",
   );
-  assert.deepEqual(verified.board, { ...worker.maybeBoard, usbTransport: "web_serial" });
+  assert.equal(read(archive + "COMMIT", "utf8").trim(), imageCommit);
+  const sha256Sums = read(archive + "SHA256SUMS", "utf8");
+  const manifest = new Map(
+    sha256Sums
+      .trim()
+      .split("\n")
+      .map((l) => l.split("  ").reverse()),
+  );
+  verifyImage(selected, manifest);
+  for (const name of [
+    "esp-miner.elf",
+    "esp-miner.bin",
+    "public-trust/trust.json",
+    "public-trust/capability-601.json",
+    "public-trust/capability-205.json",
+  ]) {
+    assert.equal(hash(read(archive + name)), manifest.get(name), name);
+  }
+  const binary = read(archive + "esp-miner.bin");
+  assert(binary.includes(Buffer.from(origin.slice(8) + "\0")));
+  assert.equal(binary.subarray(176, 208).toString("hex"), manifest.get("esp-miner.elf"));
+  for (const file of ["trust.json", "capability-601.json", "capability-205.json"]) {
+    const data = read(archive + "public-trust/" + file);
+    assert(binary.includes(data), "public input missing from firmware");
+    assert(data.equals(read(root + "trust/" + file)), "simulator trust input differs from built firmware");
+  }
+  const trust = parseWorkerDeploymentTrust(json(archive + "public-trust/trust.json"));
+  const owner = JSON.parse(pinned("trust.json"));
+  assert.deepEqual(trust.updateAuthority, owner.updateAuthority);
+  verifyIssuer(trust, live);
+  const config = buildPageConfig({
+    origin,
+    publicKeys,
+    ownerTrust: trust,
+    imageCommit,
+    sha256Sums,
+    gateCommit,
+  });
+  for (const worker of config.workers) {
+    const file = "capability-" + worker.maybeBoard.revision + ".json";
+    const bytes = read(archive + "public-trust/" + file);
+    assert(bytes.equals(pinned(file)));
+    const verified = await verifyWorkerControllerCapability(
+      JSON.parse(bytes),
+      WORKER_SERIAL_MANIFEST,
+      trust.updateAuthority.keys,
+    );
+    assert.deepEqual(verified.board, { ...worker.maybeBoard, usbTransport: "web_serial" });
+  }
+  return config;
 }
-writeFileSync(root + "page.json", JSON.stringify({ ...config, maybeManagementSignup: true }), {
-  mode: 0o600,
-});
-console.log("Both signed board capabilities and the live isolated public lease key match.");
+
+if (import.meta.main) {
+  const config = await admittedPage(json(root + "jwks.json"), json(root + "live.json"));
+  writeFileSync(root + "page.json", JSON.stringify({ ...config, maybeManagementSignup: true }), {
+    mode: 0o600,
+  });
+  console.log("Both signed board capabilities and the live isolated public lease key match.");
+}

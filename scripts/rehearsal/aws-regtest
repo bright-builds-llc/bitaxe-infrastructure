@@ -15,6 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 scripts/staging/host regtest >"$runtime/input.json" <<'REMOTE'
+[[ ! -e runtime/preview.active ]]
 grep -qx MAIL_MODE=local runtime/management.env
 jq -cn --arg miner "$(cat runtime/miner.address)" --arg service "$(cat runtime/service.address)" --arg email "regtest-$(openssl rand -hex 12)@example.invalid" '{minerAddress:$miner,serviceAddress:$service,email:$email}'
 REMOTE
@@ -39,8 +40,18 @@ challenge=$(jq -er .challengeId "$runtime/pending.json")
 reference=$(jq -er .actionReference "$runtime/pending.json")
 [[ $challenge =~ ^challenge_[0-9a-f]{32}$ && $reference =~ ^action_[0-9a-f]{32}$ ]]
 {
-    printf 'challenge=%s\n' "$challenge"
+    printf 'challenge=%s\nreference=%s\n' "$challenge" "$reference"
     cat <<'REMOTE'
+exec 9>runtime/preview.lock
+flock -n 9
+[[ ! -e runtime/preview.active ]]
+# Only an exact Standard signup from this software rehearsal may use the threshold fixture.
+matches=$(docker exec bitaxe-postgres psql -X -qAt -U postgres -v ON_ERROR_STOP=1 -d regtest_authority \
+    -c "SELECT count(*) FROM gate_authority.work_challenges
+        WHERE challenge_id='$challenge' AND descriptor->>'action_reference'='$reference'
+        AND descriptor->>'action_policy'='account-creation.standard.v1'
+        AND work_requirement=17592186044416 AND NOT satisfied")
+[[ $matches == 1 ]]
 docker run --rm --network host --env-file runtime/pool-adapter.env \
     -v "$PWD/chain:/run/bwg-chain:ro" "bitaxe-gate:$(cat runtime/gate.revision)" regtest-threshold "$challenge"
 REMOTE
@@ -50,6 +61,7 @@ wait_for mail-ready
 {
     printf 'reference=%s\npublic=%s\n' "$reference" "$public"
     cat <<'REMOTE'
+[[ ! -e runtime/preview.active ]]
 grep -qx MAIL_MODE=local runtime/management.env
 python3 - "$reference" <<'PY' | openssl pkeyutl -encrypt -pubin -inkey <(printf %s "$public" | openssl base64 -A -d) -pkeyopt rsa_padding_mode:oaep | openssl base64 -A
 import re,sqlite3,sys

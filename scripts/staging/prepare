@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Run once per isolated host. No signing keys leave the host.
 set -euo pipefail
+[[ ! -e runtime/preview.active ]] || {
+    echo "Close the active preview before redeployment." >&2
+    exit 1
+}
 umask 022
-revision=4bcfc35da977d067bf91752bfba336465bb9a190
+revision=6c1ddf1ac43b41ebd0671557c47a5c784b127378
 install -d -m 700 runtime src
 install -d -o 1000 -g 1000 -m 700 data/management
 if [[ ! -d src/management/.git ]]; then
@@ -25,6 +29,10 @@ if [[ ! -s runtime/grant.secret ]]; then openssl rand -hex 32 >runtime/grant.sec
 if [[ ! -s runtime/postgres.secret ]]; then openssl rand -hex 32 >runtime/postgres.secret; fi
 if [[ ! -s runtime/hostname ]]; then printf '%s.bitaxe.brightbuildsllc.us\n' "$(cat chain)" >runtime/hostname; fi
 printf 'BWG_GRANT_SECRET=%s\nPUBLIC_ORIGIN=https://%s\nBIND_ADDRESS=127.0.0.1\nMAIL_MODE=local\n' "$(cat runtime/grant.secret)" "$(cat runtime/hostname)" >runtime/management.env
+if [[ ${BWG_PREPARE_RENEWAL:-0} == 1 ]]; then
+    [[ $(cat chain) == regtest && $(cat runtime/hostname) == regtest.bitaxe.brightbuildsllc.us ]]
+    echo 'BWG_RENEWAL_ORIGIN=http://127.0.0.1:3001' >>runtime/management.env
+fi
 if docker container inspect bitaxe-management >/dev/null 2>&1; then
     docker stop bitaxe-management >/dev/null
     docker rm bitaxe-management >/dev/null

@@ -2,7 +2,9 @@
 
 This is an operator-only rehearsal on an idle AWS regtest stack. It exercises the signed Gate and browser using a simulated serial interface. No command here flashes a miner. Do not use a physical worker for the software rehearsal.
 
-## Why there are two pools
+See the [isolated renewal verifier](pool-earned.md) for bounded non-paying work and the [software regression](../rehearsal/m3/README.md) for an offline check using two simulated workers.
+
+## Which backend to use
 
 The [CPU enrollment test](../rehearsal/README.md) uses easy Bitcoin regtest blocks and scaled share difficulty. Keep it away from ASICs. The firmware considers both the network target and the assigned share target. Raising only the share difficulty still leaves the easy block target active.
 
@@ -42,9 +44,11 @@ The original transport image did not start its monitoring task on the physical b
 BWG_TEST_BOARD=601 scripts/preflight/build-test-image ../bitaxe-esp-miner-c/build/m2/isolated-preflight/dependencies.lock
 ```
 
-Set `BWG_TEST_BOARD` to either `601` or `205` and build once. Both models use `29d40bce` with the same signed board capabilities and the shared archive `build/m2/relay-29d40bce`. Select the specific board separately when installing. The original Gamma build `b3b18c88` failed startup on Ultra, and the intermediate Ultra build `1a823d2b` could stall after a cold boot before TLS clock readiness. Use the immediate synchronization build for both boards. Check the actual rebuilt hashes. These commands build offline and do not install firmware. The browser transport rehearsal below still pins the original two-board transport image. Gate acceptance on the new relay builds requires fresh verification with matching image pins.
+Set `BWG_TEST_BOARD` to either `601` or `205` and build once. Both models use `29d40bce` with the same signed board capabilities and the shared archive `build/m2/relay-29d40bce`. Select the specific board separately when installing. The original Gamma build `b3b18c88` failed startup on Ultra, and the intermediate Ultra build `1a823d2b` could stall after a cold boot before TLS clock readiness. Use the immediate synchronization build for both boards. Check the actual rebuilt hashes. These commands build offline and do not install firmware. The browser transport rehearsal defaults to the shared relay image. Use `BWG_PREVIEW_PROFILE=historical` only with the archived transport build and matching Gate checkout and deployment at `058b913d`. Historical sessions cannot enable renewals.
 
 ## Repeatable browser rehearsal
+
+This AWS procedure can admit physical reporters on the operator network. For software-only testing with paired boards nearby, use the [loopback regression](../rehearsal/m3/README.md) instead.
 
 ```bash
 scripts/preflight/rehearse

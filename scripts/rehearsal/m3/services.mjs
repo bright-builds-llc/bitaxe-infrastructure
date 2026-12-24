@@ -1,0 +1,234 @@
+// Disposable application processes. All listeners and databases are on loopback.
+import assert from "node:assert/strict";
+import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+import { createServer } from "node:net";
+import { generateGateDeploymentKeys } from "../../../../bitaxe-turnstile-system/scripts/gate-deployment-keys";
+import { admittedPage } from "../../preflight/page.mjs";
+import { buildSimulators } from "../../preflight/build-simulator.mjs";
+import { listenSoftware } from "../../preflight/pool-earned-software.mjs";
+import { listen } from "../../preflight/pool-gated.mjs";
+import { payoutScript, hostname, endpoint } from "../worker.mjs";
+import { localFleet } from "./fleet.mjs";
+
+const tmp = process.env.M3_TMP;
+const gate = "../bitaxe-turnstile-system";
+const origin = "https://" + hostname;
+const { PGPORT, PGUSER, PGPASSWORD, BWG_TEST_EXECUTABLE } = process.env;
+assert(/^m3_[0-9a-f]{32}$/.test(PGUSER) && /^\d+$/.test(PGPORT) && /^\/tmp\/fleet-m3\.\w+$/.test(tmp));
+const database = (role) =>
+  "postgres://" + PGUSER + ":" + PGPASSWORD + "@127.0.0.1:" + PGPORT + "/" + PGUSER + "_" + role;
+const secret = () => randomBytes(32).toString("base64url");
+const addr = (port) => "127.0.0.1:" + port;
+const url = (port) => "http://" + addr(port);
+const ports = new Set();
+async function port() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const value = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  if (ports.has(value)) return port();
+  ports.add(value);
+  return value;
+}
+const children = [];
+function role(binary, vars, ...args) {
+  const proc = Bun.spawn([binary, ...args], {
+    cwd: binary === "bun" ? tmp : gate,
+    env: { PATH: process.env.PATH, ...vars },
+    stderr: "inherit",
+    stdout: "ignore",
+  });
+  children.push(proc);
+  return proc;
+}
+const keys = await generateGateDeploymentKeys();
+const jwks = JSON.stringify(keys.publicKeys);
+const kid = "isolated-regtest-only";
+const issuer = "isolated-regtest";
+const seed = randomBytes(32);
+const key = createPrivateKey({
+  type: "pkcs8",
+  format: "der",
+  key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
+});
+const { x } = createPublicKey(key).export({ format: "jwk" });
+const management = "../bitaxe-worker-management";
+const pinned = (await Bun.file("scripts/staging/prepare").text()).match(/^revision=([a-f0-9]{40})$/m)?.[1];
+const git = (...args) => execFileSync("git", ["-C", management, ...args], { encoding: "utf8" }).trim();
+assert.equal(git("rev-parse", "HEAD"), pinned, "Unexpected management revision");
+assert.equal(git("status", "--porcelain", "--", "src", "web", "test"), "");
+const page = await admittedPage(keys.publicKeys, await Bun.file(".codex/preflight/live.json").json());
+await buildSimulators(page, tmp + "/", { kid, x });
+const serviceAddress = "bcrt1q" + "p".repeat(32) + "mlndth";
+const minerAddress = "bcrt1q" + "z".repeat(32) + "gyzy8e";
+const password = randomBytes(32).toString("hex");
+const pool = BWG_TEST_EXECUTABLE
+  ? await listenSoftware({ minerAddress, serviceAddress, password })
+  : await listen({ miner: payoutScript(minerAddress), service: payoutScript(serviceAddress) });
+const authority = await port(),
+  reference = await port(),
+  front = await port();
+const accepted = await port(),
+  registry = await port(),
+  proxy = await port();
+const grantSecret = secret();
+const fleet = await localFleet(origin, grantSecret, url(reference));
+const credentials = {
+  BWG_SERVICE_CLIENT_ID: keys.serviceCredential.clientId,
+  BWG_SERVICE_CREDENTIAL: keys.serviceCredential.credential,
+  BWG_RELYING_SERVICE_AUDIENCE: origin,
+};
+const split = {
+  BWG_SPLIT_NETWORK: "regtest",
+  BWG_SPLIT_BPS: "210",
+  BWG_SPLIT_DESTINATION: serviceAddress,
+  BWG_POOL_ADAPTER_CHANNEL_TOKEN: secret(),
+};
+async function run() {
+  const renewed = Boolean(BWG_TEST_EXECUTABLE);
+  // Freeze the served bundle before launching either tab. Other verification jobs rebuild dist.
+  mkdirSync(tmp + "/scripts");
+  for (const name of [
+    "scripts/serve-gate-origin.ts",
+    "scripts/deployment-health.ts",
+    "reference",
+    "dist/reference-page",
+  ]) {
+    cpSync(gate + "/" + name, tmp + "/" + name, { recursive: true });
+  }
+  await Bun.write(tmp + "/page.json", JSON.stringify({ ...page, maybeManagementRenewal: renewed }));
+  role("target/debug/gate-authority", {
+    ...credentials,
+    ...split,
+    BWG_SPLIT_ENDPOINT: endpoint,
+    BWG_ENVIRONMENT: "staging",
+    BWG_LISTEN_ADDRESS: addr(authority),
+    BWG_ALLOWED_ORIGINS: origin,
+    BWG_ALLOWED_ACTION_POLICIES: "account-creation.standard.v1" + (renewed ? ",subscription_renewal_v1" : ""),
+    BWG_AUTHORITY_ISSUER: origin,
+    BWG_AUTHORITY_PUBLIC_BASE_URL: origin,
+    BWG_AUTHORITY_JWKS_JSON: jwks,
+    BWG_AUTHORITY_SIGNING_KID: keys.signing.kid,
+    BWG_AUTHORITY_SIGNING_SEED: keys.signing.seed,
+    BWG_OPERATOR_POLICY_URL: origin + "/policies/operator",
+    BWG_PRIVACY_URL: origin + "/privacy",
+    BWG_TERMS_URL: origin + "/terms",
+    BWG_AUTHORITY_DATABASE_URL: database("authority"),
+    BWG_WORK_LEASE_AUTHORITY_KID: kid,
+    BWG_WORK_LEASE_AUTHORITY_ISSUER: issuer,
+    BWG_WORK_LEASE_AUTHORITY_SEED: seed.toString("base64url"),
+    BWG_POOL_ADAPTER_GRPC_URL: url(registry),
+    BWG_ACCEPTED_WORK_GRPC_LISTEN_ADDRESS: addr(accepted),
+  });
+  role("target/debug/pool-adapter", {
+    ...split,
+    BWG_POOL_ADAPTER_DATABASE_URL: database("adapter"),
+    BWG_AUTHORITY_GRPC_URL: url(accepted),
+    BWG_POOL_ADAPTER_GRPC_LISTEN_ADDRESS: addr(registry),
+    BWG_STRATUM_CREDENTIAL_KEY: keys.stratumKey.key,
+    BWG_WORKER_STRATUM_ENDPOINT: endpoint,
+    BWG_STRATUM_PROXY_LISTEN_ADDRESS: addr(proxy),
+    BWG_POOL_UPSTREAM_STRATUM_ADDRESS: addr(pool.port),
+    BWG_POOL_UPSTREAM_PASSWORD: password,
+  });
+  role("target/debug/reference-service", {
+    ...credentials,
+    BWG_LISTEN_ADDRESS: addr(reference),
+    BWG_AUTHORITY_BASE_URL: url(authority),
+    BWG_TRUSTED_AUTHORITY_ISSUER: origin,
+    BWG_REDEMPTION_URL: origin + "/account-creation/redeem",
+    BWG_TRUSTED_AUTHORITY_JWKS_JSON: jwks,
+    BWG_RELYING_SERVICE_DATABASE_URL: database("relying"),
+    BWG_GRANT_SECRET: grantSecret,
+    BWG_GRANT_URL: url(fleet.port) + "/api/internal/grants",
+    ...(renewed
+      ? {
+          BWG_RENEWAL_URL: url(fleet.port) + "/api/internal/renewals",
+          BWG_RENEWAL_STARTS: "1",
+          BWG_SPLIT_NETWORK: "regtest",
+        }
+      : {}),
+  });
+  role(
+    "bun",
+    {
+      BWG_FRONT_GATE: url(authority),
+      BWG_FRONT_REFERENCE: url(reference),
+      BWG_FRONT_PORT: String(front),
+      BWG_FRONT_PAGE_CONFIG_FILE: tmp + "/page.json",
+    },
+    "--no-env-file",
+    "scripts/serve-gate-origin.ts",
+  );
+  for (let i = 0; i < 80; i++) {
+    assert(
+      children.every((child) => child.exitCode === null),
+      "Gate role stopped",
+    );
+    await Bun.sleep(200);
+    const ok = await fetch(url(front) + "/healthz").then(
+      (res) => res.ok,
+      () => false,
+    );
+    if (ok) break;
+    assert(i < 79, "Gate startup failed");
+  }
+  console.log(
+    "Disposable Gate and fleet ready",
+    renewed ? "(synthetic delivery test)" : "(reject-all control)",
+  );
+  const client = Bun.spawn(["node", "scripts/rehearsal/m3/browser.mjs"], {
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, M3_TMP: tmp },
+    stdout: "pipe",
+    stdin: "pipe",
+    stderr: "inherit",
+  });
+  children.push(client);
+  client.stdin.write(
+    JSON.stringify({
+      front,
+      proxy,
+      management: fleet.port,
+      token: fleet.token,
+      minerAddress,
+      serviceAddress,
+      renewed,
+    }) + "\n",
+  );
+  client.stdin.end();
+  let deliveries = 0;
+  for await (const line of createInterface({ input: Readable.fromWeb(client.stdout) })) {
+    if (line.startsWith("start ")) fleet.active.add(line.slice(6));
+    else if (line === "stop") fleet.active.clear();
+    else if (line.startsWith("delivery ")) {
+      assert(renewed && pool.stats.expectedHashes === 429 * (deliveries + 1));
+      deliveries++;
+      execFileSync(BWG_TEST_EXECUTABLE, ["--ignored", "--exact", "simulated_delivery"], {
+        env: {
+          PGPASSWORD,
+          BWG_TEST_PORT: PGPORT,
+          BWG_TEST_ID: PGUSER.slice(3),
+          BWG_SPLIT_NETWORK: "regtest",
+          BWG_TEST_CHALLENGE: line.slice(9),
+        },
+        stdio: "pipe",
+      });
+    } else console.log(line);
+  }
+  assert.equal(await client.exited, 0);
+  assert.equal(deliveries, renewed ? 2 : 0);
+  if (renewed) assert.equal(pool.stats.expectedHashes, 858);
+  fleet.check();
+}
+try {
+  await run();
+} finally {
+  for (const child of children.reverse()) if (child.exitCode === null) child.kill();
+  await Promise.all(children.map((child) => child.exited));
+  fleet.stop();
+  pool.close();
+}

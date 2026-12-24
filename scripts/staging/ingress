@@ -38,7 +38,11 @@ server {
     proxy_set_header Upgrade \$http_upgrade;
     proxy_set_header Connection "upgrade";
     location ~* ^/api/internal { return 404; }
-    location ~ ^/(reference/|account-creation/|dist/reference-page/|v0/|\.well-known/|policies/|terms$|privacy$) {
+    location ~* ^/subscription-renewal/(challenge|status) { return 404; }
+    location ~ ^/(reference/|account-creation/|subscription-renewal/|dist/reference-page/|v0/|\.well-known/|policies/|terms$|privacy$) {
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Cookie "";
         proxy_buffering off;
         proxy_read_timeout 20m;
         proxy_pass http://127.0.0.1:8080;
@@ -52,4 +56,6 @@ chmod +x /etc/letsencrypt/renewal-hooks/deploy/bitaxe
 nginx -t
 systemctl reload nginx
 curl --retry 6 --retry-delay 1 --retry-connrefused --fail --silent --resolve "$host:443:127.0.0.1" "https://$host/api/health"
-test "$(curl --silent --resolve "$host:443:127.0.0.1" -o /dev/null -w '%{response_code}' "https://$host/api/internal/grants")" = 404
+for private in api/internal/grants api/internal/renewals subscription-renewal/challenge subscription-renewal/status; do
+    test "$(curl --silent --resolve "$host:443:127.0.0.1" -o /dev/null -w '%{response_code}' "https://$host/$private")" = 404
+done

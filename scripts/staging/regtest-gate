@@ -3,6 +3,10 @@
 set -euo pipefail
 cd /opt/bitaxe
 umask 077
+[[ ! -e runtime/preview.active ]] || {
+    echo "Close the active preview before redeployment." >&2
+    exit 1
+}
 [[ $(cat chain) == regtest ]]
 # The unprivileged offline fixture reads only this public network label.
 chmod 0644 chain
@@ -11,6 +15,10 @@ host=$(cat runtime/hostname)
 origin="https://$host"
 revision=$(cat runtime/gate.revision)
 image="bitaxe-gate:$revision"
+policies=account-creation.standard.v1
+if grep -qx BWG_RENEWAL_ORIGIN=http://127.0.0.1:3001 runtime/management.env; then
+    policies+=,subscription_renewal_v1
+fi
 service=$(cat runtime/service.address)
 [[ $service == bcrt1* ]]
 docker image inspect "$image" >/dev/null
@@ -70,7 +78,7 @@ BWG_SPLIT_ENDPOINT=stratum+ssl://$host:3334/
 BWG_ENVIRONMENT=staging
 BWG_LISTEN_ADDRESS=127.0.0.1:3000
 BWG_ALLOWED_ORIGINS=$origin
-BWG_ALLOWED_ACTION_POLICIES=account-creation.standard.v1
+BWG_ALLOWED_ACTION_POLICIES=$policies
 BWG_AUTHORITY_ISSUER=$origin
 BWG_AUTHORITY_PUBLIC_BASE_URL=$origin
 BWG_AUTHORITY_JWKS_JSON=$jwks
@@ -113,6 +121,9 @@ BWG_TRUSTED_AUTHORITY_JWKS_JSON=$jwks
 BWG_RELYING_SERVICE_DATABASE_URL=$(database relying)
 BWG_GRANT_SECRET=$(cat runtime/grant.secret)
 BWG_GRANT_URL=http://127.0.0.1:8787/api/internal/grants
+BWG_SPLIT_NETWORK=regtest
+BWG_RENEWAL_STARTS=0
+BWG_RENEWAL_URL=http://127.0.0.1:8787/api/internal/renewals
 SETTINGS
 } >runtime/reference-service.env
 jq -n --arg origin "$origin" --arg revision "$revision" --argjson keys "$jwks" '{

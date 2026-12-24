@@ -18,3 +18,9 @@ window.readSimulation = () => ({
   restored: log.restorationReason,
   closed: log.portClosed,
 });
+
+// Close the fixture port only. Never use navigator.serial for fault injection.
+window.disconnectSimulation = async () => {
+  if (navigator.serial !== serial) throw new Error("Missing serial fixture");
+  await (await serial.requestPort()).close();
+};

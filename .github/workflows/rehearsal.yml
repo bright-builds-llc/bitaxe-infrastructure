@@ -10,6 +10,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: shellcheck scripts/preflight/{build-test-image,pool-certificate,prepare-trust,probe,rehearse,public-lease,transport,transport-host} scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest}
+      - run: shellcheck scripts/preflight/{build-test-image,pool-certificate,prepare-trust,probe,rehearse,public-lease,transport,transport-host} scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest,m3/run}
       - run: scripts/staging/budget preview | jq -e '.Thresholds==[50,80,100] and .Budget.BudgetLimit.Amount=="150"'
       - run: node --test scripts/rehearsal/*.test.mjs scripts/preflight/*.test.mjs

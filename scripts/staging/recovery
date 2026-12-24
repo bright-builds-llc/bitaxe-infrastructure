@@ -2,6 +2,10 @@
 # Run only after a completed synthetic browser journey with no other clients.
 set -euo pipefail
 cd /opt/bitaxe
+[[ ! -e runtime/preview.active ]] || {
+    echo "Close the active preview before redeployment." >&2
+    exit 1
+}
 [[ $(cat chain) == regtest ]]
 grep -qx MAIL_MODE=local runtime/management.env
 sql() { docker exec bitaxe-postgres psql -X -U postgres -qAt -v ON_ERROR_STOP=1 -d "regtest_$1" -c "$2"; }

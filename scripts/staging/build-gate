@@ -2,8 +2,12 @@
 # Build from a verified public Gate revision on an isolated staging host.
 set -euo pipefail
 cd /opt/bitaxe
+[[ ! -e runtime/preview.active ]] || {
+    echo "Close the active preview before redeployment." >&2
+    exit 1
+}
 [[ $(cat chain) == regtest ]]
-revision=058b913d326991b3c65d6eb74603af880ce2b986
+revision=b1ba3562b62fc9c1da7b4ffc7b388982a5bacaf0
 [[ $revision =~ ^[0-9a-f]{40}$ ]]
 install -d -m 700 src
 if [[ ! -d src/gate/.git ]]; then
