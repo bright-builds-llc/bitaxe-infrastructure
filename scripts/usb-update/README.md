@@ -2,7 +2,7 @@
 
 This macOS operator tool targets one registered Gamma 601 or Ultra 205 running the fork's **confirmed OTA** application. It uses the ESP32-S3 native USB Serial/JTAG automatic ROM reset and an inactive OTA app slot. The normal HTTP updater still requires the BOOT button. This tool never changes the OTA security setting, installs a bootloader or sends a Gate command.
 
-**Hardware status.** Tested only against synthetic images, mocked flash and Gate partition fixtures. No live USB update is qualified by these tests. First use requires an operator at the board, a recovery plan and separate approval. Keep power and cooling stable throughout. Do not disconnect USB or power during writes.
+**Hardware status.** Supervised automatic USB updates have passed on one registered Gamma 601 and one Ultra 205. On both boards the clock-fix application `29d40bce` was written to the inactive slot, read back and verified after startup. These results apply to the tested hardware and layouts only. Keep an operator present and have a recovery plan. Keep power and cooling stable throughout. Do not disconnect USB or power during writes.
 
 ## Prerequisites
 

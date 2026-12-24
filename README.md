@@ -44,7 +44,7 @@ scripts/staging/power stop mainnet
 
 ## Supervised USB updates
 
-Prefer the [application-only USB operator tool](scripts/usb-update/README.md) for the two registered development boards. It defaults to read-only preflight and uses ESP32-S3 automatic bootloader entry on an authorized update. It preserves Wi-Fi OTA button protection. The USB write path has only offline test evidence so far.
+Prefer the [application-only USB operator tool](scripts/usb-update/README.md) for the two registered development boards. It defaults to read-only preflight and uses ESP32-S3 automatic bootloader entry on an authorized update. It preserves Wi-Fi OTA button protection. Supervised USB writes and post-boot checks passed on both registered miners.
 
 ## Regtest journey
 

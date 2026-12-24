@@ -11,11 +11,10 @@ if [[ $# == 1 ]]; then
 fi
 cd "$(dirname "$0")/../.."
 fw=$(cd ../bitaxe-esp-miner-c && pwd -P)
-# Reproduce the two separately admitted relay builds, or the earlier transport image.
+# Both physical relay boards now share one dual-capability build.
 case ${BWG_TEST_BOARD-} in
 '') rev=2b43b3897df0148eb119d4ca836c17a270ed15b2 ;;
-601) rev=b3b18c886fca86c659cad00be37856184e01c4a1 ;;
-205) rev=29d40bceb4e80b503b5db582087f03cbf0f05063 ;;
+601 | 205) rev=29d40bceb4e80b503b5db582087f03cbf0f05063 ;;
 *)
     echo "BWG_TEST_BOARD must be 601 or 205 when supplied." >&2
     exit 2

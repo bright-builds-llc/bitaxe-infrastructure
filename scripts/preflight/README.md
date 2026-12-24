@@ -40,10 +40,9 @@ The original transport image did not start its monitoring task on the physical b
 
 ```bash
 BWG_TEST_BOARD=601 scripts/preflight/build-test-image ../bitaxe-esp-miner-c/build/m2/isolated-preflight/dependencies.lock
-BWG_TEST_BOARD=205 scripts/preflight/build-test-image ../bitaxe-esp-miner-c/build/m2/isolated-preflight/dependencies.lock
 ```
 
-The Gamma archive is `build/m2/relay-b3b18c88`. The Ultra archive is `build/m2/relay-29d40bce`. The Ultra rolled back from the Gamma build. It paired on `1a823d2b` but could not validate TLS after a power cycle until immediate time synchronization was added. The Gamma still runs the older clock logic. Treat its pin as a reproduction target and test the newer firmware separately before relying on cold-start monitoring. Check the actual rebuilt hashes. These commands build offline and do not install firmware. The browser transport rehearsal below still pins the original two-board transport image. Gate acceptance on the new relay builds requires fresh verification with matching image pins.
+Set `BWG_TEST_BOARD` to either `601` or `205` and build once. Both models use `29d40bce` with the same signed board capabilities and the shared archive `build/m2/relay-29d40bce`. Select the specific board separately when installing. The original Gamma build `b3b18c88` failed startup on Ultra, and the intermediate Ultra build `1a823d2b` could stall after a cold boot before TLS clock readiness. Use the immediate synchronization build for both boards. Check the actual rebuilt hashes. These commands build offline and do not install firmware. The browser transport rehearsal below still pins the original two-board transport image. Gate acceptance on the new relay builds requires fresh verification with matching image pins.
 
 ## Repeatable browser rehearsal
 
