@@ -14,7 +14,7 @@ fw=$(cd ../bitaxe-esp-miner-c && pwd -P)
 # Both physical relay boards now share one dual-capability build.
 case ${BWG_TEST_BOARD-} in
 '') rev=2b43b3897df0148eb119d4ca836c17a270ed15b2 ;;
-601 | 205) rev=29d40bceb4e80b503b5db582087f03cbf0f05063 ;;
+601 | 205) rev=a3dcac6cad23bbaf139714503a17694331fb3824 ;;
 *)
     echo "BWG_TEST_BOARD must be 601 or 205 when supplied." >&2
     exit 2

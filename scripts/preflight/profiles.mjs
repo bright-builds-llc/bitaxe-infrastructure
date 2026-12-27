@@ -4,10 +4,10 @@ export function profile(name = "current") {
   switch (name) {
     case "current":
       return {
-        archive: "relay-29d40bce",
-        imageCommit: "29d40bceb4e80b503b5db582087f03cbf0f05063",
-        application: "c0f6d8f2970dc8524765ae4861f429b2fd0b2d6f5d441c36f31f79ffab0444be",
-        elf: "e4c1dde8436c5f8e83a832676f8927adc8b88f2c360c8295f7c4a53a2428a1bc",
+        archive: "relay-a3dcac6c",
+        imageCommit: "a3dcac6cad23bbaf139714503a17694331fb3824",
+        application: "7a791f70956fa2f1bf8f12b1bb20fc5d827ce84c9630293570ece9a1432d848e",
+        elf: "a131d815d1e9474116bf67fe7b4e66fde4e08ba374ff49b29492023cbd9009d3",
       };
     case "historical":
       return {
