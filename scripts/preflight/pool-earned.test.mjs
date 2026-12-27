@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { checkPayout, payoutScript } from "../rehearsal/worker.mjs";
 import { earnedConfig } from "./pool-earned.mjs";
 import { checkShare, issueJob, sessionTerms, stagedLimits } from "./pool-earned-work.mjs";
@@ -186,6 +187,12 @@ test("the software budget seals at eight real shares and discards pipelined surp
   for (const share of shares) peer.send("mining.submit", share);
   // Assert
   for (let index = 0; index < 8; index++) assert.equal((await peer.read()).result, true);
+  // The adapter delivers outbox entries on a separate 250 ms tick. An EOF
+  // before that tick can revoke the lease while the last entry is pending.
+  await delay(550);
+  assert.equal(peer.socket.readableEnded, false, "terminal reply was immediately followed by EOF");
+  assert.equal(run.stats.accepted, 8);
+  peer.socket.end();
   assert.equal((await peer.reader.next()).done, true);
   assert.deepEqual(await run.done, { sessions: 1, difficulty: 1e-7, accepted: 8, rejected: 0, expectedHashes: 3432 });
 });

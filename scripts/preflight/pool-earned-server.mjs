@@ -23,6 +23,7 @@ function connection(socket, terms, token, run) {
   let requests = 0;
   let bytes = 0;
   let pending = "";
+  let sealed = false;
   const recent = [];
   const send = (data) => socket.write(JSON.stringify(data) + "\n");
   const drop = () => socket.destroy();
@@ -44,7 +45,10 @@ function connection(socket, terms, token, run) {
     run.stats.expectedHashes += Number(result.work);
     run.report();
     reply(true);
-    if (run.stats.expectedHashes >= run.limits.budget) run.complete(socket);
+    if (run.stats.expectedHashes >= run.limits.budget) {
+      sealed = true;
+      run.complete(socket);
+    }
   }
 
   function handle({ id, method, params }) {
@@ -91,10 +95,11 @@ function connection(socket, terms, token, run) {
   socket.setTimeout(60_000, drop);
   socket.on("error", drop);
   socket.on("data", (chunk) => {
+    if (sealed) return;
     bytes += chunk.length;
     if (bytes > 128 * 1024) return drop();
     pending += chunk.toString("utf8");
-    while (!socket.destroyed && !socket.writableEnded) {
+    while (!sealed && !socket.destroyed && !socket.writableEnded) {
       if (performance.now() >= run.deadline) return run.close();
       const end = pending.indexOf("\n");
       if (end < 0) {
@@ -136,8 +141,10 @@ export async function startVerifier(terms, limits, maybeReport) {
   function complete(socket) {
     finished = true;
     if (server.listening) server.close();
-    socket.end();
-    socket.setTimeout(1000, () => socket.destroy());
+    // EOF tells the adapter to end the lease. Allow the independent delivery
+    // worker to acknowledge the last share before the miner disconnects.
+    const drain = setTimeout(() => socket.destroy(), 10_000);
+    socket.once("close", () => clearTimeout(drain));
   }
   function close() {
     finished = true;
