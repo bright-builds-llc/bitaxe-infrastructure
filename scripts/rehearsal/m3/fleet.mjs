@@ -8,25 +8,30 @@ import { digest, randomId } from "../../../../bitaxe-worker-management/src/store
 import { grantTrial } from "../../../../bitaxe-worker-management/src/terms";
 import { fleet } from "../../../../bitaxe-worker-management/src/fleet";
 import { Kind, encode, decode } from "../../../../bitaxe-worker-management/src/protocol";
+import { recoveryScenario, testClock } from "./recovery.mjs";
 import { sample } from "../../../../bitaxe-worker-management/test/helpers";
 
-export async function localFleet(origin, grantSecret, reference) {
-  const svc = start(
-    {
-      dbPath: ":memory:",
-      now: Date.now,
-      grantSecret,
-      origin,
-      maybeRenewalOrigin: reference,
-      maybeEnforceSubscriptions: true,
-    },
-    "127.0.0.1",
-    0,
-  );
+export async function localFleet(origin, grantSecret, reference, recovery = false) {
+  const clock = testClock(recovery);
+  const launch = (port) =>
+    start(
+      {
+        dbPath: recovery ? process.env.M3_TMP + "/fleet.sqlite" : ":memory:",
+        now: clock.now,
+        grantSecret,
+        origin,
+        maybeRenewalOrigin: reference,
+        maybeEnforceSubscriptions: true,
+      },
+      "127.0.0.1",
+      port,
+    );
+  let svc = launch(0);
   const { store, server } = svc;
+  const servicePort = server.port;
   const cert = readFileSync(process.env.M3_TMP + "/cert");
   const gateway = createServer({ cert, key: readFileSync(process.env.M3_TMP + "/key") }, (socket) => {
-    const upstream = connect(server.port, "127.0.0.1");
+    const upstream = connect(servicePort, "127.0.0.1");
     socket.on("error", () => upstream.destroy());
     socket.on("close", () => upstream.destroy());
     upstream.on("error", () => socket.destroy());
@@ -71,21 +76,7 @@ export async function localFleet(origin, grantSecret, reference) {
         "base64url",
       );
     await post("pair", { label: "Simulated " + model, publicKey, nonce, signature: proof("pair", nonce) });
-    const ws = new WebSocket("wss://127.0.0.1:" + gateway.address().port + "/api/relay", {
-      tls: { ca: cert },
-    });
-    ws.binaryType = "arraybuffer";
-    await new Promise((resolve, reject) => {
-      ws.onerror = () => reject(new Error("Reporter failed"));
-      ws.onmessage = (event) => {
-        const frame = decode(new Uint8Array(event.data));
-        if (frame.type === Kind.Challenge) {
-          ws.send(encode({ type: Kind.Auth, publicKey, signature: proof("relay", frame.nonce) }));
-        } else if (frame.type === Kind.Ready) resolve();
-        else reject(new Error("Expected ready"));
-      };
-    });
-    let sequence = 0;
+    let ws, maybeTimer, sequence;
     const send = () =>
       ws.send(
         encode({
@@ -96,14 +87,65 @@ export async function localFleet(origin, grantSecret, reference) {
           mining: active.has(model),
         }),
       );
-    send();
-    const timer = setInterval(send, 10000);
-    return () => {
-      clearInterval(timer);
-      ws.close();
+    const open = async () => {
+      sequence = 0;
+      ws = new WebSocket("wss://127.0.0.1:" + gateway.address().port + "/api/relay", {
+        tls: { ca: cert },
+      });
+      ws.binaryType = "arraybuffer";
+      await new Promise((resolve, reject) => {
+        ws.onerror = () => reject(new Error("Reporter failed"));
+        ws.onmessage = (event) => {
+          const frame = decode(new Uint8Array(event.data));
+          if (frame.type === Kind.Challenge) {
+            ws.send(encode({ type: Kind.Auth, publicKey, signature: proof("relay", frame.nonce) }));
+          } else if (frame.type === Kind.Ready) resolve();
+          else reject(new Error("Expected ready"));
+        };
+      });
+      send();
+      if (!recovery) maybeTimer = setInterval(send, 10000);
+    };
+    await open();
+    return {
+      model,
+      send,
+      connect: open,
+      close() {
+        clearInterval(maybeTimer);
+        ws.close();
+      },
     };
   }
-  const close = [await reporter("601"), await reporter("205")];
+  const reporters = [await reporter("601"), await reporter("205")];
+  const shutdown = () => {
+    reporters.forEach((r) => r.close());
+    gateway.close();
+    svc.close();
+  };
+  if (recovery) {
+    const scenario = await recoveryScenario({
+      app: () => svc,
+      reporters,
+      owner,
+      peer,
+      clock,
+      async restart() {
+        svc.close();
+        svc = launch(servicePort);
+      },
+    });
+    return {
+      token,
+      port: servicePort,
+      active,
+      ...scenario,
+      stop() {
+        scenario.stop();
+        shutdown();
+      },
+    };
+  }
   const last = new Map();
   const activeReadings = new Map();
   let largestGap = 0;
@@ -135,9 +177,7 @@ export async function localFleet(origin, grantSecret, reference) {
     check,
     stop() {
       clearInterval(monitor);
-      close.forEach((end) => end());
-      gateway.close();
-      svc.close();
+      shutdown();
     },
   };
 }

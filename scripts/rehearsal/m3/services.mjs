@@ -76,7 +76,10 @@ const accepted = await port(),
   registry = await port(),
   proxy = await port();
 const grantSecret = secret();
-const fleet = await localFleet(origin, grantSecret, url(reference));
+const recovery = process.argv[2] === "--recovery";
+if (recovery) assert(BWG_TEST_EXECUTABLE);
+const fleet = await localFleet(origin, grantSecret, url(reference), recovery);
+const callbackPort = fleet.callbackPort ?? fleet.port;
 const credentials = {
   BWG_SERVICE_CLIENT_ID: keys.serviceCredential.clientId,
   BWG_SERVICE_CREDENTIAL: keys.serviceCredential.credential,
@@ -144,10 +147,10 @@ async function run() {
     BWG_TRUSTED_AUTHORITY_JWKS_JSON: jwks,
     BWG_RELYING_SERVICE_DATABASE_URL: database("relying"),
     BWG_GRANT_SECRET: grantSecret,
-    BWG_GRANT_URL: url(fleet.port) + "/api/internal/grants",
+    BWG_GRANT_URL: url(callbackPort) + "/api/internal/grants",
     ...(renewed
       ? {
-          BWG_RENEWAL_URL: url(fleet.port) + "/api/internal/renewals",
+          BWG_RENEWAL_URL: url(callbackPort) + "/api/internal/renewals",
           BWG_RENEWAL_STARTS: "1",
           BWG_SPLIT_NETWORK: "regtest",
         }
@@ -197,16 +200,21 @@ async function run() {
       minerAddress,
       serviceAddress,
       renewed,
+      recovery,
     }) + "\n",
   );
   client.stdin.end();
   let deliveries = 0;
   for await (const line of createInterface({ input: Readable.fromWeb(client.stdout) })) {
-    if (line.startsWith("start ")) fleet.active.add(line.slice(6));
-    else if (line === "stop") fleet.active.clear();
+    if (line.startsWith("start ")) {
+      const board = line.slice(6);
+      fleet.active.add(board);
+      if (recovery) await fleet.work(board);
+    } else if (line === "stop") fleet.active.clear();
     else if (line.startsWith("delivery ")) {
       assert(renewed && pool.stats.expectedHashes === 429 * (deliveries + 1));
       deliveries++;
+      if (recovery) await fleet.beforeDelivery(deliveries);
       execFileSync(BWG_TEST_EXECUTABLE, ["--ignored", "--exact", "simulated_delivery"], {
         env: {
           PGPASSWORD,
@@ -222,7 +230,7 @@ async function run() {
   assert.equal(await client.exited, 0);
   assert.equal(deliveries, renewed ? 2 : 0);
   if (renewed) assert.equal(pool.stats.expectedHashes, 858);
-  fleet.check();
+  await fleet.check();
 }
 try {
   await run();

@@ -18,7 +18,7 @@ const input = createInterface({ input: process.stdin });
 const config = JSON.parse(await new Promise((resolve) => input.once("line", resolve)));
 input.close();
 process.stdin.pause();
-const { front, proxy, management, token, minerAddress, serviceAddress, renewed } = config;
+const { front, proxy, management, token, minerAddress, serviceAddress, renewed, recovery } = config;
 const origin = "https://" + hostname;
 const local = "127.0.0.1";
 const tls = { key: readFileSync(tmp + "/key"), cert: readFileSync(tmp + "/cert") };
@@ -165,6 +165,10 @@ async function exercise(browser, board, count, fault) {
       });
     }
     assert.equal(before.receipts.length, count);
+    if (recovery) {
+      assert.equal(before.status, count === 0 ? "lapsed" : "active");
+      assert.equal(before.paused, count === 0);
+    }
     await page.locator("#payout-address").fill(minerAddress);
     await page.locator("#connect-bitaxe").click();
     const gate = page.locator("bwg-work-gate");
@@ -233,7 +237,14 @@ async function exercise(browser, board, count, fault) {
     assert(sim.restored && sim.leases === 1 && sim.rejections.length === 0);
     const after = await state();
     assert.equal(after.receipts.length, count + Number(renewed));
-    assert.equal(after.expiresAt, before.expiresAt + (renewed ? 30 * 86400000 : 0));
+    const start = renewed ? Math.max(before.expiresAt, after.receipts[0].acceptedAt) : before.expiresAt;
+    assert.equal(after.expiresAt, start + (renewed ? 30 * 86400000 : 0));
+    if (recovery) {
+      assert.equal(after.status, "active");
+      assert.equal(after.paused, false);
+      assert.equal(after.receipts[0].previousExpiresAt, before.expiresAt);
+      assert.equal(count === 0, after.receipts[0].acceptedAt > before.expiresAt);
+    }
     console.log(
       JSON.stringify({
         simulated: board,
