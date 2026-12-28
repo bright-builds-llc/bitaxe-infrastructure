@@ -8,7 +8,8 @@ profile=${BWG_PREVIEW_PROFILE-current}
 board=none
 case "$operation" in
 open)
-    [[ $profile == current || $profile == historical ]] || exit 2
+    [[ $profile == current || $profile == historical || $profile == m4-gamma ]] || exit 2
+    if [[ $profile == m4-gamma ]]; then board=601; fi
     fixture=pool-gated
     ;;
 earned)

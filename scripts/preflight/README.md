@@ -74,3 +74,13 @@ node --test scripts/preflight/*.test.mjs scripts/rehearsal/*.test.mjs
 bun test scripts/preflight/pool-gated.test.mjs
 shellcheck scripts/staging/* scripts/preflight/{build-test-image,pool-certificate,prepare-trust,probe,rehearse,public-lease,transport,transport-host}
 ```
+
+## M4 Gamma application trial
+
+The opt-in `BWG_PREVIEW_PROFILE=m4-gamma` selects only the Gamma 601 on the private system-font build. It works only with `transport open` and the pinned reject-all backend. The M3 and historical profiles are unchanged. Never use this profile for earning, signup completion, an Ultra or the ordinary CPU backend.
+
+Use a clean sibling Gate checkout at the revision pinned by `scripts/staging/build-gate`. Keep the firmware verifier from [86c58171](https://github.com/bright-builds-llc/bitaxe-esp-miner-c/commit/86c5817109bc76896720d67c78db0ee891bf835b) and the complete private `build/m4-offline-75de2736` workspace under the firmware checkout. The modified system-font source has its own offline commit. Preserve its clean `offline/` repository, `SOURCE.tar`, original build checkout, build products and 14-file archive. Use the independently reviewed [source and inventory pins](https://github.com/bright-builds-llc/bitaxe-projects/blob/0674084b994a1af0ee678b2d6c8d2ca4bdda12c5/docs/evidence/2026-12-28-m4-hardware-preflight.json). Do not substitute the public tooling revision for the app revision.
+
+In an approved **closed** regtest window, after confirming the host, chain, release, no other sessions, closed ingress and health, run `BWG_PREVIEW_PROFILE=m4-gamma scripts/preflight/transport open`. This refreshes public trust inputs, verifies the offline source and both board capabilities, and switches the backend. It does not grant network access. Verify the actual served page through host loopback HTTPS. Require only `bitaxe-601`, the exact offline commit and ELF, no standard worker, the approved Gate bundle, no renewal page and no ordinary backend. If a check fails, leave ingress closed. Run `scripts/preflight/transport close`, verify normal service and park the host. Keep any generated pages and private material out of Git.
+
+This check establishes software admission only. Physical acceptance requires separate supervision, a current identity check and a bounded session. Never use the ordinary three-port access command for this trial. Keep the scaled CPU port closed to hardware.

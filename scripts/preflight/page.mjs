@@ -8,13 +8,16 @@ import { verifyWorkerControllerCapability } from "../../../bitaxe-turnstile-syst
 import { WORKER_SERIAL_MANIFEST } from "../../../bitaxe-turnstile-system/web/worker-serial.ts";
 import { parseWorkerDeploymentTrust } from "../../../bitaxe-turnstile-system/web/worker-deployment-trust.ts";
 
-import { profile, verifyImage, verifyIssuer } from "./profiles.mjs";
+import { profile, selectWorkers, verifyImage, verifyIssuer } from "./profiles.mjs";
 
 const root = ".codex/preflight/";
 const firmware = "../bitaxe-esp-miner-c";
 const selected = profile(process.env.BWG_PREVIEW_PROFILE);
 const { imageCommit } = selected;
-const archive = firmware + "/build/m2/" + selected.archive + "/";
+const offline = selected.inventory !== undefined;
+const workspace = firmware + "/build/" + selected.archive;
+const source = offline ? workspace + "/offline" : firmware;
+const archive = offline ? workspace + "/private/" : firmware + "/build/m2/" + selected.archive + "/";
 const gateCommit =
   selected.archive === "isolated-preflight"
     ? "058b913d326991b3c65d6eb74603af880ce2b986"
@@ -23,7 +26,7 @@ assert(gateCommit);
 const origin = "https://regtest.bitaxe.brightbuildsllc.us";
 const json = (path) => JSON.parse(read(path, "utf8"));
 const pinned = (file) =>
-  execFileSync("git", ["-C", firmware, "show", imageCommit + ":reference/trust/" + file]);
+  execFileSync("git", ["--no-replace-objects", "-C", source, "show", imageCommit + ":reference/trust/" + file]);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const git = (...args) =>
   execFileSync("git", ["-C", "../bitaxe-turnstile-system", ...args], { encoding: "utf8" }).trim();
@@ -33,6 +36,16 @@ export async function admittedPage(publicKeys, live) {
     git("status", "--porcelain", "--", "reference", "web", "scripts", "conformance", "src", "migrations"),
     "",
   );
+  if (offline) {
+    assert.equal(gateCommit, "b1ba3562b62fc9c1da7b4ffc7b388982a5bacaf0");
+    assert.equal(hash(read(archive + "SHA256SUMS")), selected.inventory);
+    execFileSync("python3", [
+      "-IB", firmware + "/tools/third_party_notices.py",
+      "--build-dir", workspace + "/build", "--web-dir", workspace + "/tree/main/http_server/axe-os",
+      "--verify-offline-archive", archive, "--commit", imageCommit, "--source-url", "../SOURCE.tar",
+      "--source-sha256", selected.source, "--inventory-sha256", selected.inventory,
+    ], { stdio: "pipe", timeout: 60000 });
+  }
   assert.equal(read(archive + "COMMIT", "utf8").trim(), imageCommit);
   const sha256Sums = read(archive + "SHA256SUMS", "utf8");
   const manifest = new Map(
@@ -82,7 +95,7 @@ export async function admittedPage(publicKeys, live) {
     );
     assert.deepEqual(verified.board, { ...worker.maybeBoard, usbTransport: "web_serial" });
   }
-  return config;
+  return selectWorkers(config, selected);
 }
 
 if (import.meta.main) {
@@ -90,5 +103,5 @@ if (import.meta.main) {
   writeFileSync(root + "page.json", JSON.stringify({ ...config, maybeManagementSignup: true }), {
     mode: 0o600,
   });
-  console.log("Both signed board capabilities and the live isolated public lease key match.");
+  console.log("Both signed capabilities and the supplied isolated lease key match.");
 }

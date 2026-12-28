@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { profile, verifyImage, verifyIssuer } from "./profiles.mjs";
+import { profile, selectWorkers, verifyImage, verifyIssuer } from "./profiles.mjs";
 
 test("the default relay archive rejects both historical build artifacts", () => {
   // Arrange
@@ -37,4 +37,53 @@ test("issuer and key pinning reject key substitution even under the original key
   assert.throws(() => verifyIssuer(trust, { issuer: "other", ...key }));
   assert.throws(() => verifyIssuer(trust, { issuer, ...key, x: "different" }));
   assert.throws(() => verifyIssuer(trust, { issuer, ...key, kid: "other" }));
+});
+
+test("M4 explicitly admits the private system-font image and preserves the prior profile", () => {
+  // Arrange
+  const m4 = profile("m4-gamma");
+  const current = profile();
+  const manifest = new Map([
+    ["esp-miner.bin", m4.application],
+    ["esp-miner.elf", m4.elf],
+  ]);
+
+  // Act and Assert
+  verifyImage(m4, manifest);
+  assert.equal(m4.board, "601");
+  assert.notEqual(m4.imageCommit, current.imageCommit);
+  assert.throws(() => verifyImage(current, manifest));
+  assert.throws(() => verifyImage(m4, new Map(manifest).set("esp-miner.bin", current.application)));
+  assert.throws(() => verifyImage(m4, new Map(manifest).set("esp-miner.elf", current.elf)));
+  assert.throws(() => profile("m4-ultra"));
+});
+
+test("M4 narrows the verified list to one Gamma without changing the source configuration", () => {
+  // Arrange
+  const m4 = profile("m4-gamma");
+  const gamma = { workerId: "bitaxe-601", maybeBoard: { model: "bitaxe-gamma", revision: "601" } };
+  const ultra = { workerId: "bitaxe-205", maybeBoard: { model: "bitaxe-ultra", revision: "205" } };
+  const config = {
+    workers: [ultra, gamma],
+    worker: { expectedAppElfSha256: m4.elf, expectedFirmwareSourceCommit: m4.imageCommit },
+  };
+
+  // Act
+  const page = selectWorkers(config, m4);
+
+  // Assert
+  assert.deepEqual(page.workers, [gamma]);
+  assert.deepEqual(config.workers, [ultra, gamma]);
+  assert.equal(selectWorkers(config, profile()), config);
+  for (const changes of [
+    { workers: [ultra] },
+    { workers: [gamma, gamma] },
+    { workers: [{ ...gamma, workerId: "bitaxe-205" }] },
+    { worker: { ...config.worker, expectedFirmwareSourceCommit: profile().imageCommit } },
+    { worker: { ...config.worker, expectedAppElfSha256: profile().elf } },
+    { maybeStandardWorker: {} },
+    { maybeManagementRenewal: true },
+  ]) {
+    assert.throws(() => selectWorkers({ ...config, ...changes }, m4));
+  }
 });

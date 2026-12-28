@@ -61,12 +61,16 @@ revision=$(cat runtime/gate.revision)
 legacy=058b913d326991b3c65d6eb74603af880ce2b986
 case "${profile:?expected profile}" in
 current) [[ $revision != "$legacy" ]] || exit 1 ;;
+m4-gamma)
+    [[ $operation == open && ${board:-} == 601 && $revision == b1ba3562b62fc9c1da7b4ffc7b388982a5bacaf0 ]] || exit 1
+    [[ ${digest:-} == faf0de8be04c2b557eacb22dad0613ba650393107c11a7f29b5605afdda0f2e3 ]] || exit 1
+    ;;
 historical) [[ $revision == "$legacy" && $operation == open ]] || exit 1 ;;
 *) exit 2 ;;
 esac
 grep -qx MAIL_MODE=local runtime/management.env
 require_setting bitaxe-management MAIL_MODE=local
-if [[ $profile == current ]]; then require_setting bitaxe-reference-service BWG_RENEWAL_STARTS=0; fi
+if [[ $profile != historical ]]; then require_setting bitaxe-reference-service BWG_RENEWAL_STARTS=0; fi
 grep -qx BWG_SPLIT_NETWORK=regtest runtime/pool-adapter.env
 grep -qx BWG_SPLIT_BPS=210 runtime/pool-adapter.env
 image="bitaxe-gate:$revision"
@@ -81,10 +85,16 @@ printf %s "${page:?expected public configuration}" | base64 -d >runtime/preview.
 printf %s "${pool:?expected test fixture}" | base64 -d >runtime/preview.mjs
 [[ ${digest:?expected checksum} =~ ^[a-f0-9]{64}$ ]] || exit 1
 printf '%s  runtime/preview.mjs\n' "$digest" | sha256sum --check --status
-jq -e --slurpfile base runtime/page.json --arg revision "$revision" '
+jq -e --slurpfile base runtime/page.json --arg revision "$revision" --arg profile "$profile" '
     .authorityTrust==$base[0].authorityTrust and .provenance.appVersion==$revision and
     $base[0].provenance.appVersion==$revision and
-    ([.workers[].maybeBoard.revision] | sort)==["205","601"] and
+    (if $profile=="m4-gamma" then
+       (.workers|length)==1 and .workers[0].workerId=="bitaxe-601" and
+       .workers[0].maybeBoard=={"model":"bitaxe-gamma","revision":"601"} and
+       .worker.expectedFirmwareSourceCommit=="4b9a32b15f4e58a006a72cfae83ad1b316435e4e" and
+       .worker.expectedAppElfSha256=="a9b4de033e6abebacf1b2c458552f837d65f195c4a630a3003835259d0c0fef0" and
+       .maybeManagementSignup==true
+     else ([.workers[].maybeBoard.revision] | sort)==["205","601"] end) and
     (has("maybeStandardWorker")|not) and (has("maybeManagementRenewal")|not)
 ' runtime/preview.json >/dev/null
 
