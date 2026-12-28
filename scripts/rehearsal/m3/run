@@ -25,15 +25,15 @@ for name in authority relying adapter; do createdb "${PGUSER}_$name"; done
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=regtest.bitaxe.brightbuildsllc.us \
     -addext 'subjectAltName=DNS:regtest.bitaxe.brightbuildsllc.us,IP:127.0.0.1' \
     -keyout "$M3_TMP/key" -out "$M3_TMP/cert" 2>"$M3_TMP/openssl.log"
-if [[ $# == 1 && ($1 == --simulate-delivery || $1 == --recovery) ]]; then
+if [[ $# == 1 && ($1 == --simulate-delivery || $1 == --recovery || $1 == --independence || $1 == --restore) ]]; then
     export BWG_TEST_EXECUTABLE
     BWG_TEST_EXECUTABLE=$(cd ../bitaxe-turnstile-system && cargo test --example regtest-threshold --no-run --message-format=json |
         jq -r 'select(.target.name=="regtest-threshold" and .executable!=null)|.executable')
     [[ -x $BWG_TEST_EXECUTABLE ]]
 elif [[ $# -ne 0 ]]; then
-    echo "Expected no arguments, --simulate-delivery or --recovery" >&2
+    echo "Expected no arguments, --simulate-delivery, --recovery, --independence or --restore" >&2
     exit 2
 else
     unset BWG_TEST_EXECUTABLE
 fi
-bun --no-env-file scripts/rehearsal/m3/services.mjs "$@"
+M3_CLUSTER="$cluster" bun --no-env-file scripts/rehearsal/m3/services.mjs "$@"

@@ -32,3 +32,18 @@ A loopback proxy restarts the management service before processing the first cal
 - Never compare the software target with physical elapsed time. Real board cooling, task headroom, device stop behavior and full-threshold work remain separate supervised checks. Keep the independent CPU rehearsal and its signup fixture disabled whenever a hardware preview is active.
 
 The harness prints redacted counts and disposable UTC timestamps in milliseconds. Keep raw logs, session data, test secrets and device identifiers out of source control.
+
+## M4 outage and coordinated restore
+
+Both optional modes use isolated synthetic completion and disposable service credentials. They extend the private software rehearsal only. They never select the physical preview, change the ordinary AWS pool or earn real service.
+
+```bash
+scripts/rehearsal/m3/run --restore
+HYDRAPOOL_BINARY="$PWD/../hydrapool-p1-port/target/debug/hydrapool" scripts/rehearsal/m3/run --independence
+```
+
+The restore mode uses the same recovery faults as `--recovery`. It captures an initial comparison set before browser work. After writers stop it seals a complete final set and retains expected digests separately in the test process. A fresh SQLite file and three fresh databases in the disposable cluster receive only verified files. The harness rejects a stale, absent or modified image for every role, matches Authority and adapter event identities and reconciles the two pass consumptions against the management ledger. Retrying each original callback must leave receipts, expiry, notifications and retained telemetry unchanged. Use the PostgreSQL container’s own clients. Newer host clients can introduce commands unsupported on the older server.
+
+The checkpoint key and digests are ephemeral. This drill proves consistency at the quiescent cutoff only. It provides neither continuous archiving nor production key custody. Use the Gate and Management component tests for recovery after source removal, unresolved delivery, revocation and mail reconciliation.
+
+The independence mode requires the matching Hydrapool fork’s P1 coordinator support, a locked local build and the tools in its `scripts/p1/README.md`. The child owns a fresh pruned Bitcoin Core regtest instance, a separate ordinary pool and two direct clients. The coordinator waits for validated jobs, stops only the disposable Authority and adapter, verifies their four listeners have closed, and requires a confirmed block. After restart the same clients confirm a second block without reconnecting. The ordinary clients never receive Gate or fleet credentials. Browser renewals then prove the restarted roles are usable.

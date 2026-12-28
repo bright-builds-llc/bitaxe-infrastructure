@@ -12,6 +12,8 @@ import { buildSimulators } from "../../preflight/build-simulator.mjs";
 import { listenSoftware } from "../../preflight/pool-earned-software.mjs";
 import { listen } from "../../preflight/pool-gated.mjs";
 import { payoutScript, hostname, endpoint } from "../worker.mjs";
+import { coordinatedDrill } from "./restore.mjs";
+import { independence } from "./independence.mjs";
 import { localFleet } from "./fleet.mjs";
 
 const tmp = process.env.M3_TMP;
@@ -35,6 +37,7 @@ async function port() {
   return value;
 }
 const children = [];
+const restartable = [];
 function role(binary, vars, ...args) {
   const proc = Bun.spawn([binary, ...args], {
     cwd: binary === "bun" ? tmp : gate,
@@ -42,6 +45,9 @@ function role(binary, vars, ...args) {
     stderr: "inherit",
     stdout: "ignore",
   });
+  if (["target/debug/gate-authority", "target/debug/pool-adapter"].includes(binary)) {
+    restartable.push({ proc, restart: () => role(binary, vars, ...args) });
+  }
   children.push(proc);
   return proc;
 }
@@ -76,7 +82,8 @@ const accepted = await port(),
   registry = await port(),
   proxy = await port();
 const grantSecret = secret();
-const recovery = process.argv[2] === "--recovery";
+const restore = process.argv[2] === "--restore";
+const recovery = restore || process.argv[2] === "--recovery";
 if (recovery) assert(BWG_TEST_EXECUTABLE);
 const fleet = await localFleet(origin, grantSecret, url(reference), recovery);
 const callbackPort = fleet.callbackPort ?? fleet.port;
@@ -184,6 +191,11 @@ async function run() {
     "Disposable Gate and fleet ready",
     renewed ? "(synthetic delivery test)" : "(reject-all control)",
   );
+  if (process.argv[2] === "--independence") {
+    assert(renewed);
+    await independence(restartable.slice(), [authority, accepted, registry, proxy]);
+  }
+  const maybeRestore = restore ? coordinatedDrill(tmp) : undefined;
   const client = Bun.spawn(["node", "scripts/rehearsal/m3/browser.mjs"], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, M3_TMP: tmp },
     stdout: "pipe",
@@ -231,12 +243,15 @@ async function run() {
   assert.equal(deliveries, renewed ? 2 : 0);
   if (renewed) assert.equal(pool.stats.expectedHashes, 858);
   await fleet.check();
+  return maybeRestore;
 }
+let maybeRestore;
 try {
-  await run();
+  maybeRestore = await run();
 } finally {
   for (const child of children.reverse()) if (child.exitCode === null) child.kill();
   await Promise.all(children.map((child) => child.exited));
   fleet.stop();
   pool.close();
 }
+maybeRestore?.();

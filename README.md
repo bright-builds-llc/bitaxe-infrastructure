@@ -94,6 +94,10 @@ The 72-hour sync window is illustrative. Actual initial sync duration, network t
 
 `scripts/staging/budget preview` proposes 50%, 80% and 100% actual-spend alerts. After checking [cost allocation tag activation](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html), set `BUDGET_INBOX` privately to an approved operator inbox and use `scripts/staging/budget create`. The filter covers only charges tagged `Project=bitaxe-staging`. Review untagged storage, addresses, DNS and transfer separately. Alerts do not enforce a spending cap.
 
+## Private M4 readiness
+
+Follow the [candidate verifier](scripts/release/README.md) for a clean source and artifact comparison. Run the [ordinary-pool outage and coordinated restore](scripts/rehearsal/m3/README.md#m4-outage-and-coordinated-restore) on disposable services. The read-only `scripts/staging/budget check` command verifies the tagged monthly limit and all three alerts. It checks the exact email destination when `BUDGET_INBOX` is provided privately.
+
 ## Offline checks
 
 Run `node --test scripts/rehearsal/*.test.mjs`, `shellcheck scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest}` and `bun scripts/bright-builds-check.ts all`. CI does not use live AWS credentials or hardware.

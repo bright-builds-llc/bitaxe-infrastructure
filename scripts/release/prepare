@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Make a new disposable source workspace. The caller supplies the reviewed manifest.
+set -euo pipefail
+umask 077
+if [[ $# != 3 ]]; then
+    echo "Usage: prepare MANIFEST SIBLING_ROOT NEW_DIRECTORY" >&2
+    exit 2
+fi
+manifest=$1
+repos=$2
+out=$3
+[[ -f $manifest && -d $repos && ! -e $out && ! -L $out ]]
+jq -e '.format=="bitaxe-m4-private-v1" and .network=="regtest" and .externalAdmission==false and .distribution==false' "$manifest" >/dev/null
+[[ $(bun --version) == 1.4.2 ]]
+mkdir "$out"
+for name in bitaxe-infrastructure bitaxe-turnstile-system bitaxe-worker-management bitaxe-esp-miner-c hydrapool-p1-port p2poolv2-p1-port; do
+    sha=$(jq -er --arg name "$name" '.sources[$name].commit' "$manifest")
+    [[ $sha =~ ^[a-f0-9]{40}$ && -d $repos/$name ]]
+    git clone --quiet --local --shared --no-checkout -- "$repos/$name" "$out/$name"
+    git -C "$out/$name" checkout -q --detach "$sha"
+    [[ $(git -C "$out/$name" rev-parse HEAD) == "$sha" ]]
+    echo "$name $sha"
+done
+# Host CI identity would produce a different dashboard from the pinned local build.
+unset GITHUB_RUN_ID GITHUB_SHA
+export BUILD_REVISION BUILD_TIME
+BUILD_REVISION=$(git -C "$out/bitaxe-worker-management" rev-parse HEAD)
+BUILD_TIME=$(git -C "$out/bitaxe-worker-management" log -1 --format=%cI)
+(
+    cd "$out/bitaxe-worker-management"
+    bun install --frozen-lockfile --ignore-scripts
+    bun --no-env-file run build
+)
+(
+    cd "$out/bitaxe-turnstile-system"
+    bun install --frozen-lockfile --ignore-scripts
+    bun build web/reference-account-page-entry.ts web/signup-bridge.ts --target=browser --format=esm \
+        --loader .css:text --loader .html:text --outdir=dist/reference-page
+)

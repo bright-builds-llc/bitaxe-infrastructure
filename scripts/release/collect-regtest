@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Read-only SSM body for the ordinary, closed, private pilot. Does not open ingress.
+set -euo pipefail
+cd /opt/bitaxe
+host=regtest.bitaxe.brightbuildsllc.us
+[[ $(cat chain) == regtest && $(cat runtime/hostname) == "$host" && ! -e runtime/preview.active ]]
+image_id() {
+    docker inspect --format '{{if .State.Running}}{{.Image}}{{end}}' "bitaxe-$1" |
+        sed -n 's/^sha256://p' | grep -Ex '[0-9a-f]{64}'
+}
+binary_hash() {
+    docker exec "bitaxe-$1" sha256sum "/usr/local/bin/$1" | cut -d' ' -f1
+}
+setting() {
+    docker inspect --format '{{json .Config.Env}}' "bitaxe-$1" |
+        jq -e --arg field "$2" 'index($field)!=null' >/dev/null
+}
+probe() {
+    curl --noproxy '*' --fail --silent --show-error --max-time 8 --resolve "$host:443:127.0.0.1" "https://$host/$1"
+}
+gate=$(image_id gate-authority)
+for role in pool-adapter reference-service front; do [[ $(image_id "$role") == "$gate" ]]; done
+management=$(image_id management)
+pool=$(image_id hydrapool)
+setting management MAIL_MODE=local
+setting management BWG_ENFORCE_SUBSCRIPTIONS=0
+setting reference-service BWG_RENEWAL_STARTS=0
+setting reference-service BWG_SPLIT_NETWORK=regtest
+for role in gate-authority pool-adapter; do
+    setting "$role" BWG_SPLIT_NETWORK=regtest
+    setting "$role" BWG_SPLIT_BPS=210
+done
+authority=$(binary_hash gate-authority)
+adapter=$(binary_hash pool-adapter)
+reference=$(binary_hash reference-service)
+browser=$(probe dist/reference-page/reference-account-page-entry.js | sha256sum | cut -d' ' -f1)
+asset=$(probe '' | grep -oE '/assets/index-[A-Za-z0-9_-]+\.js')
+[[ $asset =~ ^/assets/index-[A-Za-z0-9_-]+\.js$ ]]
+dashboard=$(probe "${asset#/}" | sha256sum | cut -d' ' -f1)
+jq -nc --arg gate "$gate" --arg management "$management" --arg pool "$pool" \
+    --arg authority "$authority" --arg adapter "$adapter" --arg reference "$reference" \
+    --arg browser "$browser" --arg dashboard "$dashboard" \
+    '{network:"regtest", images:{gate:$gate,management:$management,pool:$pool},
+      binaries:{"gate-authority":$authority,"pool-adapter":$adapter,"reference-service":$reference},
+      gateBrowser:$browser,managementBrowser:$dashboard,basisPoints:210,mail:"local",
+      renewalStarts:false,enforcement:false}'

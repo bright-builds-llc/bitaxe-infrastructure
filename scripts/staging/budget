@@ -2,7 +2,7 @@
 # Print a tagged budget proposal. Only "create" makes a remote change.
 set -euo pipefail
 action=${1:-preview}
-[[ $action == create || $action == preview ]] || exit 2
+[[ $# -le 1 && ($action == create || $action == preview || $action == check) ]] || exit 2
 budget=$(jq -n '{
   BudgetName:"bitaxe-staging",BudgetType:"COST",TimeUnit:"MONTHLY",
   BudgetLimit:{Amount:"150",Unit:"USD"},CostFilters:{TagKeyValue:["user:Project$bitaxe-staging"]}
@@ -16,12 +16,36 @@ if [[ $action == preview ]]; then
     jq -n --argjson budget "$budget" --argjson alerts "$alerts" '{Budget:$budget,Thresholds:[$alerts[].Notification.Threshold]}'
     exit
 fi
-[[ ${BUDGET_INBOX:?Define a private operator inbox} == *@*.* ]]
+if [[ $action == create ]]; then
+    [[ ${BUDGET_INBOX:?Define a private operator inbox} == *@*.* ]]
+fi
 status=$(aws ce list-cost-allocation-tags --tag-keys Project --query 'CostAllocationTags[0].Status' --output text)
 if [[ $status != Active ]]; then
     echo 'Project cost allocation is unavailable. The budget would miss charges.' >&2
     exit 1
 fi
 account=$(aws sts get-caller-identity --query Account --output text)
-aws budgets create-budget --account-id "$account" --budget "$budget" --notifications-with-subscribers "$alerts"
-aws budgets describe-budget --account-id "$account" --budget-name bitaxe-staging --query Budget.BudgetLimit
+[[ $account =~ ^[0-9]{12}$ ]] || exit 1
+if [[ $action == create ]]; then
+    aws budgets create-budget --account-id "$account" --budget "$budget" --notifications-with-subscribers "$alerts"
+fi
+
+# Keep subscriber addresses and account identifiers out of the qualification report.
+args=(--account-id "$account" --budget-name bitaxe-staging)
+aws budgets describe-budget "${args[@]}" --output json | jq -e --argjson wanted "$budget" '
+  .Budget | .BudgetName==$wanted.BudgetName and .BudgetType==$wanted.BudgetType and
+  .TimeUnit==$wanted.TimeUnit and .BudgetLimit.Unit=="USD" and
+  (.BudgetLimit.Amount|tonumber)==150 and .CostFilters==$wanted.CostFilters
+' >/dev/null
+rules=$(aws budgets describe-notifications-for-budget "${args[@]}" --output json)
+# The list response can omit the default threshold type. Look up each
+# subscriber using the explicit percentage identity before accepting it.
+jq -e '.Notifications | map(select(.NotificationType=="ACTUAL" and .ComparisonOperator=="GREATER_THAN" and
+    (.ThresholdType // "PERCENTAGE")=="PERCENTAGE") | .Threshold) | sort == [50,80,100]' <<<"$rules" >/dev/null
+for threshold in 50 80 100; do
+    notification=$(jq -c --argjson value "$threshold" '.[] | select(.Notification.Threshold==$value) | .Notification' <<<"$alerts")
+    aws budgets describe-subscribers-for-notification "${args[@]}" --notification "$notification" --output json |
+        jq -e 'any(.Subscribers[]; .SubscriptionType=="EMAIL" and (.Address|length)>0 and
+            ((env.BUDGET_INBOX // "")=="" or .Address==env.BUDGET_INBOX))' >/dev/null
+done
+echo "Monthly USD 150 project budget and 50/80/100 percent actual-spend email subscriptions verified."
