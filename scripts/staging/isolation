@@ -2,6 +2,11 @@
 # Offline negatives against the actual staging image, never given the live environment.
 set -euo pipefail
 cd /opt/bitaxe
+# A TCP probe through the Gate adapter can use the trial's only upstream session.
+if [[ -e /run/bitaxe-m4 ]]; then
+    echo "M4 trial present. Preserve the single worker connection. Use the trial status command." >&2
+    exit 1
+fi
 [[ $(cat chain) == regtest ]]
 image="bitaxe-gate:$(cat runtime/gate.revision)"
 host=$(cat runtime/hostname)

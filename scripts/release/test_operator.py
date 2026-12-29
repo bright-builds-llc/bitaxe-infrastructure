@@ -28,10 +28,25 @@ class Operator(unittest.TestCase):
 
     def execute(self, path, *args):
         source = (SCRIPTS / path).read_text().replace("cd /opt/bitaxe", 'cd "$PWD"')
+        source = source.replace("/run/bitaxe-m4", "./trial-sockets")
         result = subprocess.run(["bash", "-c", source, "test", *args], env=self.env, cwd=self.root,
                                 capture_output=True, text=True, timeout=12)
         self.assertNotIn("test@example.invalid", result.stdout + result.stderr)
         return result
+
+    def test_ordinary_host_checks_preserve_the_dedicated_worker_connection(self):
+        # Arrange
+        (self.root / "runtime/gate.revision").write_text("test")
+        (self.root / "trial-sockets").mkdir()
+        for tool in ("curl", "openssl", "docker"):
+            self.mock(tool, "touch attempted-probe; exit 1")
+        # Act and assert
+        for script in ("staging/health", "staging/isolation"):
+            with self.subTest(script=script):
+                result = self.execute(script)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("single worker connection", result.stderr)
+                self.assertFalse((self.root / "attempted-probe").exists())
 
     def budget(self, fault=""):
         self.env["FAULT"] = fault
