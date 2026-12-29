@@ -10,6 +10,7 @@ import { X509Certificate, createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { hostname, endpoint, payoutScript, checkPayout } from "../worker.mjs";
+import { journey } from "./journey.mjs";
 import { softwareShare } from "../../preflight/pool-earned-software.mjs";
 
 const { chromium } = createRequire(resolve("../bitaxe-worker-management/package.json"))("playwright-core");
@@ -32,7 +33,8 @@ const web = https(tls, (req, res) => {
     res.writeHead(404).end();
     return;
   }
-  const api = req.url.startsWith("/api/");
+  const api = req.url.startsWith("/api/") || (config.journey &&
+    (["/", "/signup"].includes(new URL(req.url, origin).pathname) || req.url.startsWith("/assets/")));
   const headers = { ...req.headers };
   if (!api) delete headers.cookie;
   const upstream = forward(
@@ -53,6 +55,23 @@ const web = https(tls, (req, res) => {
   upstream.on("error", () => res.destroy());
   req.pipe(upstream);
 });
+if (config.journey) {
+  web.on("upgrade", (req, socket, head) => {
+    if (req.url !== "/api/relay" || req.headers.host !== hostname || req.headers.origin !== origin ||
+        req.headers.upgrade?.toLowerCase() !== "websocket") return socket.destroy();
+    const relay = tcp(management, local);
+    relay.on("error", () => socket.destroy());
+    socket.on("error", () => relay.destroy());
+    socket.on("close", () => relay.destroy());
+    relay.write([
+      "GET /api/relay HTTP/1.1", "Host: " + hostname, "Connection: Upgrade",
+      "Upgrade: websocket", "Sec-WebSocket-Version: 13",
+      "Sec-WebSocket-Key: " + req.headers["sec-websocket-key"], "", "",
+    ].join("\r\n"));
+    relay.write(head);
+    socket.pipe(relay).pipe(socket);
+  });
+}
 const stratum = createServer(tls, (socket) => {
   const adapter = tcp(proxy, local);
   socket.on("error", () => adapter.destroy());
@@ -188,6 +207,28 @@ async function exercise(browser, board, count, fault) {
       });
     }
     await primary.click();
+    if (config.interruption) {
+      await page.waitForFunction(() => window.progressReport?.verifiedHashes === "429");
+      assert((await field("progress")).startsWith("429 of "));
+      assert(socket && !socket.destroyed && challenge);
+      const report = await page.evaluate(() => window.progressReport);
+      assert(report.worker.includes(board) && report.actionReference === (await state()).pending.actionReference);
+      console.log("interrupt");
+      await page.waitForFunction(() => Boolean(window.readSimulation().restored), null, { timeout: 73000 });
+      const sim = await page.evaluate(() => window.readSimulation());
+      assert(["connectivity_lost", "control_failed", "lost_continuity", "lease_expired"].includes(sim.restored));
+      assert.equal(sim.leases, 1);
+      assert.equal(sim.renewals, 0);
+      assert(!spend && socket.destroyed);
+      const after = await state();
+      assert.equal(after.expiresAt, before.expiresAt);
+      assert.equal(after.receipts.length, 0);
+      console.log(JSON.stringify({
+        simulated: board, verified: 429, syntheticThreshold: false, interruption: true,
+        restoration: sim.restored, renewals: 0, receipts: 0, expiryUnchanged: true,
+      }));
+      return;
+    }
     if (fault) {
       await page.waitForFunction(() => window.readSimulation().leases === 1);
       if (fault === "disconnect") await page.evaluate(() => window.disconnectSimulation());
@@ -288,8 +329,29 @@ const browser = await chromium.launch({
   ],
 });
 try {
-  await exercise(browser, "601", 0);
-  await exercise(browser, "205", Number(renewed));
+  if (config.journey) {
+    await journey({
+      browser, origin, minerAddress, serviceAddress, work, simulator: tmp + "/sim-601.js",
+      deliver: (challenge) => console.log("delivery " + challenge),
+      checkExport: config.checkExport,
+      mailbox: async (email) => {
+        assert(/^(owner|peer)@journey\.invalid$/.test(email));
+        const file = tmp + "/" + email;
+        for (let i = 0; i < 100; i++) {
+          try {
+            return readFileSync(file, "utf8");
+          } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        throw new Error("Disposable mailbox empty");
+      },
+    });
+  } else {
+    await exercise(browser, "601", 0);
+    if (!config.interruption) await exercise(browser, "205", Number(renewed));
+  }
   if (!renewed) {
     await exercise(browser, "601", 0, "disconnect");
     await exercise(browser, "205", 0, "expiry");

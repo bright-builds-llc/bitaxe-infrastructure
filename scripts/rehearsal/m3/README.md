@@ -10,13 +10,25 @@ Run from the infrastructure checkout. Use the Gate and management revisions pinn
 
 ```bash
 (cd ../bitaxe-turnstile-system && bun install --frozen-lockfile && cargo build --locked --bins && bun run build:browser)
-(cd ../bitaxe-worker-management && bun install --frozen-lockfile)
+(cd ../bitaxe-worker-management && bun install --frozen-lockfile && bun run build)
 scripts/rehearsal/m3/run
 scripts/rehearsal/m3/run --simulate-delivery
 scripts/rehearsal/m3/run --recovery
+scripts/rehearsal/m3/run --journey
 ```
 
-The runner creates a random loopback PostgreSQL container with temporary storage, a temporary test certificate, isolated issuer and adapter credentials, two disposable enrolled owners and a fresh synthetic session. It uses the actual management service with no mail provider. SQLite stays in memory except for the recovery run, which opens a private temporary database so it can reopen the same state after a restart. Use the management browser test separately for email verification, the passkey ceremony, access transitions and revocation.
+The runner creates a random loopback PostgreSQL container with temporary storage, a temporary test certificate, and isolated issuer and adapter credentials. The original modes seed two disposable owners and a fresh synthetic session. It uses the actual management service with no mail provider. SQLite stays in memory except for the recovery run, which opens a private temporary database so it can reopen the same state after a restart. The journey starts with an empty management database. Use the management browser tests separately for additional account recovery and revocation cases.
+
+## M4 signup through renewal
+
+Run `scripts/rehearsal/m3/run --journey` after building both browser apps. This mode uses Chrome, the real local Gate roles and Management, disposable virtual authenticators, two distinct signed serial fixtures and two WSS connections. Verification codes go only to a short-lived private test directory. No operator login, external mail or real serial chooser is used.
+
+1. Start anonymously. Check that no account, mail or grant exists before signup work completes. Reject an early email submission, a competing recipient and reuse of the spent grant. Complete verification, enroll a passkey, sign out and sign in again. The fleet must be empty.
+1. Pair each simulated device after a fresh passkey prompt. Check authenticated samples and CSV data. Refuse a signature from the wrong device.
+1. Renew from the owner dashboard. Lose the committed redemption response in the browser, reconcile the same receipt, reject replay and verify a single 30-day extension with both original devices still reporting.
+1. Repeat signup in a separate browser context. Verify this account cannot see the first account’s fleet, receipt or exported samples, or claim a device with an existing owner. On a management build with the account export route, also verify both accounts’ exported device, history and receipt scope.
+
+Each signup uses a distinct challenge, as does renewal. Each requires an actual CPU share at the isolated software target, 429 expected hashes of verified progress and an independent job payout check. Only then does the test request one synthetic threshold completion. Three such completions exercise the real redemption and callback paths. They provide no evidence of full-threshold work, physical USB selection, device performance or external mail delivery.
 
 ## Failure recovery
 
@@ -45,5 +57,11 @@ HYDRAPOOL_BINARY="$PWD/../hydrapool-p1-port/target/debug/hydrapool" scripts/rehe
 The restore mode uses the same recovery faults as `--recovery`. It captures an initial comparison set before browser work. After writers stop it seals a complete final set and retains expected digests separately in the test process. A fresh SQLite file and three fresh databases in the disposable cluster receive only verified files. The harness rejects a stale, absent or modified image for every role, matches Authority and adapter event identities and reconciles the two pass consumptions against the management ledger. Retrying each original callback must leave receipts, expiry, notifications and retained telemetry unchanged. Use the PostgreSQL container’s own clients. Newer host clients can introduce commands unsupported on the older server.
 
 The checkpoint key and digests are ephemeral. This drill proves consistency at the quiescent cutoff only. It provides neither continuous archiving nor production key custody. Use the Gate and Management component tests for recovery after source removal, unresolved delivery, revocation and mail reconciliation.
+
+The isolated Linux guest also supports a dedicated `--interruption` drill. It observes 429 expected hashes on a single simulated worker, waits for its active telemetry, then stops the two disposable Gate Authority and adapter processes. It checks that the four listeners close, the signed lease returns to baseline without renewal, both reporters stay online, and no pass, redemption, receipt or subscription extension results. This mode forbids synthetic completion. Run the independent pool test separately.
+
+The guest restore mode has two additional checks. On a candidate with the newer passkey ledger, the first retry runs the pinned predecessor’s renewal transaction on the migrated store. Its acknowledgement is lost and the candidate must confirm the exact receipt on the next retry. This exercises a receiver transition only. A complete release rollback remains a separate operation.
+
+Only the isolated guest removes its original databases after the encrypted cutoff is verified and before restoring the four fresh stores. This requires its private temporary filesystem, loopback-only networking, regtest marker, fresh cluster, matching database ownership and fixed disposable database names. The local runner always disables guest mode. Its restore generates fresh copies in the disposable cluster and reports `originalStoresRemoved: false`. In both modes `cutoffAgeMs` measures time from the start of final capture to the start of restoration. The harness also compares the identity ledgers when present.
 
 The independence mode requires the matching Hydrapool fork’s P1 coordinator support, a locked local build and the tools in its `scripts/p1/README.md`. The child owns a fresh pruned Bitcoin Core regtest instance, a separate ordinary pool and two direct clients. The coordinator waits for validated jobs, stops only the disposable Authority and adapter, verifies their four listeners have closed, and requires a confirmed block. After restart the same clients confirm a second block without reconnecting. The ordinary clients never receive Gate or fleet credentials. Browser renewals then prove the restarted roles are usable.

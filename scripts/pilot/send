@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SSM command text is retained. Send only the pre-reviewed source bundle.
+set -euo pipefail
+cd "$(dirname "$0")"
+[[ $1 =~ ^m4-[a-f0-9]{16}$ && $3 =~ ^[a-f0-9]{64}$ ]]
+[[ $(shasum -a 256 "$2" | cut -d' ' -f1) == "$3" ]]
+base64 <"$2" | tr -d '\n' | fold -w 32000 | (
+    offset=0
+    while IFS= read -r chunk || [[ -n $chunk ]]; do
+        {
+            echo "cd /var/tmp/$1"
+            if ((offset == 0)); then echo ': >pending.b64'; fi
+            echo "test \"\$(stat -c%s pending.b64)\" = $offset"
+            echo "printf %s '$chunk' >>pending.b64"
+        } | ../staging/host regtest
+        offset=$((offset + ${#chunk}))
+    done
+)
+{
+    echo "cd /var/tmp/$1"
+    echo "base64 -d pending.b64 >pending.tgz"
+    echo "echo '$3  pending.tgz' | sha256sum -c -"
+    echo "mv pending.tgz input.tgz"
+} | ../staging/host regtest

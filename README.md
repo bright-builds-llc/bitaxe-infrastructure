@@ -98,6 +98,8 @@ The 72-hour sync window is illustrative. Actual initial sync duration, network t
 
 Follow the [candidate verifier](scripts/release/README.md) for a clean source and artifact comparison. Run the [ordinary-pool outage and coordinated restore](scripts/rehearsal/m3/README.md#m4-outage-and-coordinated-restore) on disposable services. The read-only `scripts/staging/budget check` command verifies the tagged monthly limit and all three alerts. It checks the exact email destination when `BUDGET_INBOX` is provided privately.
 
+Use the [closed Linux rehearsal](scripts/pilot/README.md) to run the M4 account journey, pending-work interruption, ordinary pool controls and four-store recovery in isolated containers. Keep the paired pilot and its data on their existing release.
+
 ## Offline checks
 
 Run `node --test scripts/rehearsal/*.test.mjs`, `shellcheck scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest}` and `bun scripts/bright-builds-check.ts all`. CI does not use live AWS credentials or hardware.

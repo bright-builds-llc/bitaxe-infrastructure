@@ -3,9 +3,11 @@ import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
 import { applyRenewal } from "../../../../bitaxe-worker-management/src/subscription";
 
+const sandbox = process.env.M4_SANDBOX === "isolated";
 const roles = ["authority", "adapter", "relying"];
 const stores = [...roles, "management"];
 const sum = (data) => createHash("sha256").update(data).digest("hex");
@@ -28,8 +30,11 @@ function pg(tool, args, input) {
   // PostgreSQL 18 restore clients emit SET transaction_timeout, unsupported on 16.
   // Use only the exact disposable server's own clients over its local socket.
   const { PGUSER, M3_CLUSTER } = process.env;
-  assert(/^m3_[a-f0-9]{32}$/.test(PGUSER) && /^[a-f0-9]{64}$/.test(M3_CLUSTER));
-  const { status, stdout } = spawnSync("docker", ["exec", "-i", M3_CLUSTER, tool, "-U", PGUSER, ...args], {
+  assert(/^m3_[a-f0-9]{32}$/.test(PGUSER));
+  if (!sandbox) assert(/^[a-f0-9]{64}$/.test(M3_CLUSTER));
+  const command = sandbox ? tool : "docker";
+  const prefix = sandbox ? ["-h", "127.0.0.1"] : ["exec", "-i", M3_CLUSTER, tool];
+  const { status, stdout } = spawnSync(command, [...prefix, "-U", PGUSER, ...args], {
     input,
     timeout: 30000,
     maxBuffer: 16 * 1024 * 1024,
@@ -46,6 +51,22 @@ function query(name, sql) {
       "BEGIN READ ONLY; SELECT coalesce(json_agg(result),'[]') FROM (" + sql + ") result; ROLLBACK;",
     ).toString(),
   );
+}
+
+/** Verify the only accepted event after both writers have exited. */
+export function verifyPartialWork() {
+  assert(sandbox && process.argv[2] === "--interruption");
+  const events = query("regtest_authority", `
+    SELECT event_id, verified_progress AS progress, issuance_intent_created AS issued
+    FROM gate_authority.accepted_work_events WHERE disposition = 'credited'`);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].progress, 429);
+  assert.equal(events[0].issued, false);
+  const deliveries = query("regtest_adapter", "SELECT event_id, delivery_state FROM pool_adapter.accepted_work_outbox");
+  assert.equal(deliveries.length, 1);
+  assert(deliveries[0].event_id === events[0].event_id && deliveries[0].delivery_state === "acknowledged");
+  assert.equal(query("regtest_authority", "SELECT 1 FROM gate_authority.gate_pass_issuance_intents").length, 0);
+  assert.equal(query("regtest_relying", "SELECT 1 FROM relying_service.pass_consumptions").length, 0);
 }
 
 // Match the exact work identities across the adapter and Authority, then join each
@@ -127,9 +148,18 @@ function reconcile(databases, db) {
     db.query("SELECT count(*) AS n FROM service_notices JOIN outbox USING(id) WHERE kind='receipt'").get().n,
     2,
   );
+  const identityTables = ["closed_accounts", "removed_keys", "passkeys", "session_keys"];
+  const found = identityTables.filter((table) =>
+    db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table),
+  );
+  assert(found.length === 0 || found.length === identityTables.length, "partial identity schema");
   const invariant = () =>
     JSON.stringify(
       [
+        ...found,
+        "accounts",
+        "grants",
+        "sessions",
         "renewal_receipts",
         "renewal_intents",
         "subscriptions",
@@ -160,10 +190,49 @@ function reconcile(databases, db) {
   return work.length;
 }
 
+// This operation is unreachable from m3/run. Only the networkless guest owns both
+// the fresh cluster and the anonymous tmpfs holding it. Never terminate other sessions.
+function removeGuestSources(tmp) {
+  const { PGUSER, PGHOST, PGPORT, PGHOSTADDR, PGSERVICE, M3_TMP } = process.env;
+  assert(sandbox && process.argv[2] === "--restore" && process.platform === "linux");
+  assert.equal(process.cwd(), "/tmp/bitaxe-infrastructure");
+  assert.equal(readFileSync("/run/bwg-chain", "utf8").trim(), "regtest");
+  assert.deepEqual(Object.keys(networkInterfaces()), ["lo"]);
+  assert(!existsSync("/var/run/docker.sock") && process.getuid() !== 0);
+  assert.equal(PGHOST, "127.0.0.1");
+  assert(PGPORT === "5432" && !PGHOSTADDR && !PGSERVICE && /^m3_[a-f0-9]{32}$/.test(PGUSER));
+  assert(tmp === M3_TMP && /^\/tmp\/fleet-m3\.[A-Za-z0-9]{8}$/.test(tmp));
+  assert.equal(realpathSync(tmp), tmp);
+  assert.equal(realpathSync(tmp + "/db"), tmp + "/db");
+  const mounts = readFileSync("/proc/self/mountinfo", "utf8").split("\n");
+  assert(mounts.some((line) => line.split(" ")[4] === "/tmp" && line.includes(" - tmpfs ")));
+  assert(!mounts.some((line) => line.split(" ")[4]?.startsWith(tmp + "/") || line.split(" ")[4] === tmp));
+
+  const original = ["regtest_adapter", "regtest_authority", "regtest_relying"];
+  const databases = () => query("postgres", `
+    SELECT datname, pg_get_userbyid(datdba) AS owner, current_user AS login,
+           current_setting('data_directory') AS directory
+    FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY datname`);
+  const sources = databases();
+  assert.deepEqual(sources.map((row) => row.datname), original);
+  assert(sources.every((row) => row.owner === PGUSER && row.login === PGUSER && row.directory === tmp + "/db"));
+  const file = tmp + "/fleet.sqlite";
+  const files = [file, file + "-wal", file + "-shm"].filter((path) => existsSync(path));
+  assert(files.includes(file));
+  for (const path of files) {
+    const stat = lstatSync(path);
+    assert(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid());
+  }
+  for (const name of original) pg("dropdb", ["--maintenance-db=postgres", name]);
+  assert.equal(databases().length, 0);
+  for (const path of files) unlinkSync(path);
+  assert(files.every((path) => !existsSync(path)));
+}
+
 /** Capture a base before client work and a complete cutoff after all writers stop. */
 export function coordinatedDrill(tmp) {
   const key = randomBytes(32);
-  const prefix = process.env.PGUSER;
+  const prefix = sandbox ? "regtest" : process.env.PGUSER;
   const capture = (point) => {
     const images = {};
     for (const role of roles) {
@@ -181,6 +250,7 @@ export function coordinatedDrill(tmp) {
   const base = capture("base");
   const start = performance.now();
   return () => {
+    const cutoffStarted = performance.now();
     const final = capture("cutoff");
     const cutoff = stores.map((s) => sum(final[s]));
     function validate(set) {
@@ -197,8 +267,9 @@ export function coordinatedDrill(tmp) {
       assert.throws(() => validate({ ...final, [role]: base[role] }), /incomplete recovery point/);
       assert.throws(() => validate({ ...final, [role]: undefined }), /incomplete recovery point/);
     }
-    const began = performance.now();
     const verified = validate(final);
+    if (sandbox) removeGuestSources(tmp);
+    const began = performance.now();
     const restored = {};
     for (const role of roles) {
       const name = prefix + "_fresh_" + role;
@@ -220,6 +291,8 @@ export function coordinatedDrill(tmp) {
       console.log(
         JSON.stringify({
           restoredStores: 4,
+          originalStoresRemoved: sandbox,
+          cutoffAgeMs: Math.round(began - cutoffStarted),
           refusedMixedOrMissing: 8,
           refusedTampered: 4,
           matchedWorkEvents: events,

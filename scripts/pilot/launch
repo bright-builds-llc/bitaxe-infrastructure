@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Run from the private build directory on the regtest host. Input is reviewed public code only.
+set -euo pipefail
+test "$(cat /opt/bitaxe/chain)" = regtest
+[[ $PWD =~ ^/var/tmp/m4-[a-f0-9]{16}$ ]]
+[[ $1 =~ ^[0-9a-f]{64}$ ]]
+image=$(cat "../${PWD##*/}.image")
+[[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+echo "$1  input.tgz" | sha256sum -c -
+input=$(mktemp -d "$PWD/input.XXXXXXXX")
+trap 'rm -rf "$input"' EXIT
+tar xzf input.tgz -C "$input" --no-same-owner
+chmod -R a+rX "$input"
+shift
+for mode in "$@"; do
+    printf 'Isolated regtest %s\n' "$mode"
+    docker run --rm --log-driver none --init --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --pids-limit 512 --memory 2400m --memory-swap 2400m --shm-size 256m \
+        --mount "type=bind,src=$input,dst=/inputs,readonly" --tmpfs /tmp:rw,nosuid,nodev,exec,size=1500m \
+        "$image" timeout -k 10 300 bash /inputs/infra/scripts/pilot/guest "$mode"
+done

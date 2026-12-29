@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# All writable service state lives on the anonymous tmpfs.
+set -euo pipefail
+umask 077
+test "$(cat /run/bwg-chain)" = regtest
+test "$(ls /sys/class/net)" = lo
+test "$(id -u)" != 0
+test ! -e /var/run/docker.sock
+case "$1" in
+--journey | --independence | --restore | --components | --zero | --interruption) ;;
+*) exit 2 ;;
+esac
+export PGUSER PGPASSWORD M3_TMP PGPORT=5432 PGHOST=127.0.0.1 HOME=/tmp
+export M4_SANDBOX=isolated BWG_TEST_EXECUTABLE=/usr/local/bin/regtest-threshold
+export HYDRAPOOL_BINARY=/usr/local/bin/hydrapool
+M3_TMP=$(mktemp -d /tmp/fleet-m3.XXXXXXXX)
+PGUSER=m3_$(openssl rand -hex 16)
+PGPASSWORD=$(openssl rand -hex 32)
+printf '%s\n' "$PGPASSWORD" >"$M3_TMP/password"
+initdb -D "$M3_TMP/db" -U "$PGUSER" --auth=scram-sha-256 --pwfile="$M3_TMP/password" --locale=C -E UTF8 >/dev/null
+pg_ctl -D "$M3_TMP/db" -l "$M3_TMP/postgres.log" -o "-h 127.0.0.1 -k $M3_TMP" -w start >/dev/null
+trap 'pg_ctl -D "$M3_TMP/db" -m fast -w stop >/dev/null' EXIT
+for role in authority adapter relying; do createdb "regtest_$role"; done
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=regtest.bitaxe.brightbuildsllc.us \
+    -addext 'subjectAltName=DNS:regtest.bitaxe.brightbuildsllc.us,IP:127.0.0.1' \
+    -keyout "$M3_TMP/key" -out "$M3_TMP/cert" 2>"$M3_TMP/openssl.log"
+mkdir /tmp/bin
+# Replay the verified download locally. The pool fork checks its own digest before extraction.
+cat >/tmp/bin/curl <<'CURL'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${!#} == https://bitcoincore.org/bin/bitcoin-core-31.1/bitcoin-31.1-x86_64-linux-gnu.tar.gz ]]; then
+    [[ $5 == --output && $6 == /tmp/*/bitcoin.tar.gz ]]
+    cp /opt/core.tar.gz "$6"
+else
+    exec /usr/bin/curl "$@"
+fi
+CURL
+chmod 700 /tmp/bin/curl
+export PATH="/tmp/bin:$PATH"
+if [[ $1 == --zero ]]; then
+    GATE_ROOT=/opt/drill/bitaxe-turnstile-system bash /opt/drill/hydrapool-p1-port/scripts/p1/regtest.sh 0 |
+        jq -ce 'select(.network=="regtest" and .basisPoints==0 and
+            (.confirmedBlocks|length)==1 and all(.confirmedBlocks[];.serviceSats==0)) |
+            {basisPoints, confirmedHeights:[.confirmedBlocks[].height]}'
+    exit
+fi
+cd /tmp
+ln -s /opt/drill/bitaxe-turnstile-system .
+ln -s /opt/drill/hydrapool-p1-port .
+mkdir bitaxe-worker-management
+cd bitaxe-worker-management
+base=/opt/drill/bitaxe-worker-management
+mkdir node_modules
+ln -s "$base"/node_modules/{*,.bin} node_modules/
+ln -s "$base"/{package.json,bun.lock} .
+if [[ -d /inputs/candidate ]]; then
+    cp -r /inputs/candidate/. .
+    if [[ $1 == --components ]]; then
+        bun --no-env-file test test/ 2>&1 | tail -6
+        exit
+    fi
+    BUILD_TIME=2026-12-29T00:00:00Z BUILD_REVISION=disposable bun --bun vite build >/tmp/build.log
+else
+    test "$1" != --components
+    ln -s "$base"/{src,dist,test} .
+fi
+cp -r /inputs/infra /tmp/bitaxe-infrastructure
+cd /tmp/bitaxe-infrastructure
+bun --no-env-file scripts/rehearsal/m3/services.mjs "$1"

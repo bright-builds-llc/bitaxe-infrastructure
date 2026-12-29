@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run within this window's private build directory. Never prune shared Docker resources.
+set -euo pipefail
+test "$(cat /opt/bitaxe/chain)" = regtest
+[[ $PWD =~ ^/var/tmp/m4-[a-f0-9]{16}$ && $(pwd -P) == "$PWD" ]]
+dir=$PWD
+cd /var/tmp
+if [[ -s $dir.image ]]; then
+    image=$(cat "$dir.image")
+    [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+    test -z "$(docker ps --filter "ancestor=$image" -q)"
+    test "$(docker image inspect -f '{{.Config.WorkingDir}}' "$image")" = /opt/drill/bitaxe-infrastructure
+    # Keep layers or images still referenced by another run or tag.
+    if [[ $(docker image inspect -f '{{len .RepoTags}}' "$image") == 0 ]]; then
+        docker image rm --no-prune "$image" >/dev/null
+    fi
+fi
+rm -rf -- "$dir" "$dir".{gate,pool,management,build,image}
+echo 'Rehearsal directory removed.'

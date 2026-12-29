@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Begin on a closed, already running Ohio host. This command never opens access or powers compute.
+set -euo pipefail
+umask 077
+if [[ $# != 3 || ! $3 =~ ^[0-9a-f]{64}$ ]]; then
+    echo 'Usage: hosted verified-public-preflight management-checkout reviewed-bundle-sha256' >&2
+    exit 2
+fi
+inputs=$(cd "$1" && pwd -P)
+candidate=$(cd "$2" && pwd -P)
+cd "$(dirname "$0")"
+export AWS_DEFAULT_REGION=us-east-2 AWS_REGION=us-east-2 AWS_PAGER=''
+tmp=$(mktemp -d)
+window=m4-$(openssl rand -hex 8)
+started=false
+close() {
+    local code=$?
+    trap - EXIT
+    rm -rf "$tmp"
+    if [[ $started == true ]]; then
+        {
+            echo "cd /var/tmp/$window"
+            cat cleanup
+        } | ../staging/host regtest || code=1
+    fi
+    exit "$code"
+}
+trap close EXIT
+assert_closed() {
+    local host group
+    host=$(aws cloudformation describe-stacks --stack-name bitaxe-staging-regtest \
+        --query "Stacks[0].Outputs[?OutputKey=='HostId'].OutputValue | [0]" --output text)
+    [[ $host =~ ^i-[0-9a-f]+$ ]]
+    group=$(aws ec2 describe-instances --instance-ids "$host" |
+        jq -er '.Reservations[0].Instances[0] | select(.State.Name=="running") |
+        [.NetworkInterfaces[].Groups[].GroupId] | unique | select(length==1) | .[0]')
+    aws ec2 describe-security-groups --group-ids "$group" |
+        jq -e '(.SecurityGroups|length)==1 and (.SecurityGroups[0].IpPermissions|length)==0' >/dev/null
+    {
+        echo 'systemctl is-active --quiet regtest-stop.timer'
+        echo 'test ! -e runtime/preview.active'
+        echo 'grep -Fxq MAIL_MODE=local runtime/management.env'
+        echo 'grep -Fxq BWG_ENFORCE_SUBSCRIPTIONS=0 runtime/management.env'
+        echo 'grep -Fxq BWG_RENEWAL_STARTS=0 runtime/reference-service.env'
+        cat ../staging/health
+    } | ../staging/host regtest >/dev/null
+}
+sha=$(python3 -B pack.py "$inputs" "$tmp/input.tgz" --candidate "$candidate")
+[[ $sha == "$3" ]] || {
+    echo "Review the exact source bundle first" >&2
+    exit 1
+}
+assert_closed
+echo "Preparing disposable regtest window $window"
+echo "mkdir -m700 /var/tmp/$window" | ../staging/host regtest
+started=true
+{
+    echo "cd /var/tmp/$window"
+    echo "cat >Dockerfile <<'DOCKER'"
+    cat Dockerfile
+    echo DOCKER
+    cat prepare
+} | ../staging/host regtest
+./send "$window" "$tmp/input.tgz" "$sha"
+assert_closed
+{
+    echo "cd /var/tmp/$window"
+    echo "set -- $sha --components --journey --restore --independence --zero --interruption"
+    cat launch
+} | ../staging/host regtest
+assert_closed

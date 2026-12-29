@@ -55,6 +55,20 @@ export async function localFleet(origin, grantSecret, reference, recovery = fals
     Date.now() + 600000,
     Date.now() + 300000,
   ]);
+  // Older pinned management stores the primary passkey on the account. The current
+  // schema also requires an owned key binding for each synthetic recovery session.
+  if (store.db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='passkeys'").get()) {
+    for (const id of [owner, peer]) {
+      const passkey = randomId();
+      store.db.run(
+        "INSERT INTO passkeys(id,owner,credential,public_key,counter,name) VALUES(?,?,?,?,0,'Example')",
+        [passkey, id, randomId(), randomId()],
+      );
+      if (id === owner) {
+        store.db.run("INSERT INTO session_keys(digest,passkey) VALUES(?,?)", [digest(token), passkey]);
+      }
+    }
+  }
   async function post(path, body) {
     const res = await fetch(new URL("/api/" + path, server.url), {
       method: "POST",
@@ -157,6 +171,13 @@ export async function localFleet(origin, grantSecret, reference, recovery = fals
       if (reading.mining) activeReadings.set(reading.model, (activeReadings.get(reading.model) ?? 0) + 1);
     }
   }, 250);
+  async function observe(predicate) {
+    for (let i = 0; i < 130; i++) {
+      if (predicate()) return;
+      await Bun.sleep(100);
+    }
+    assert.fail("Timed out waiting for the simulated fleet during interruption");
+  }
   function check() {
     const devices = fleet(store, owner, false).devices;
     assert.equal(devices.length, 2);
@@ -175,6 +196,18 @@ export async function localFleet(origin, grantSecret, reference, recovery = fals
     port: server.port,
     active,
     check,
+    beforeInterruption: () => observe(() => activeReadings.has("601")),
+    async checkInterruption() {
+      const view = () => fleet(store, owner, false);
+      await observe(() => view().devices.every((d) => d.sample && !d.sample.mining));
+      const { devices, subscription } = view();
+      assert.equal(devices.length, 2);
+      assert(devices.every((d) => d.state === "Online" && d.seen > Date.now() - 15000 && d.sample.sequence >= 2));
+      assert(activeReadings.has("601") && !activeReadings.has("205"));
+      assert.equal(subscription.receipts.length, 0);
+      assert.equal(fleet(store, peer, false).devices.length, 0);
+      console.log("Both simulated reporters online and idle after Gate interruption.");
+    },
     stop() {
       clearInterval(monitor);
       shutdown();

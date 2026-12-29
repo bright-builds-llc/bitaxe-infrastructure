@@ -1,10 +1,13 @@
 // Loopback-only fault injector for the disposable renewal rehearsal.
+import { ordinaryControl } from "./independence.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { checkOffline, fleet } from "../../../../bitaxe-worker-management/src/fleet";
 import { subscription } from "../../../../bitaxe-worker-management/src/subscription";
-import { day } from "../../../../bitaxe-worker-management/src/store";
+import { day, equal } from "../../../../bitaxe-worker-management/src/store";
 
 export function testClock(recovery) {
   let offset = recovery ? -38 * day : 0;
@@ -25,8 +28,25 @@ async function until(test, what) {
   assert.fail(what);
 }
 
+// Only the candidate guest includes both the migrated store and a separate, read-only
+// predecessor. The local M3 runner continues to use the current receiver on retry.
+async function maybePredecessor(store) {
+  if (process.env.M4_SANDBOX !== "isolated" || process.argv[2] !== "--restore") return;
+  if (!store.db.query("SELECT 1 FROM sqlite_schema WHERE name='session_keys'").get()) return;
+  const module = "/opt/drill/bitaxe-worker-management/src/subscription.ts";
+  assert.equal(
+    createHash("sha256").update(readFileSync(module)).digest("hex"),
+    "321a8aeb61a036daafbe4b1dada80b18ab520f918caa441a314199235bde045c",
+    "Unexpected predecessor receiver",
+  );
+  const { applyRenewal } = await import(module);
+  assert.equal(typeof applyRenewal, "function");
+  return applyRenewal;
+}
+
 /** Fail the first delivery before application, and lose the second term's reply after commit. */
 async function callbackProxy(app, restart, owner) {
+  const maybeApply = await maybePredecessor(app().store);
   const attempts = new Map();
   const errors = [];
   const proxy = createServer(async (request, response) => {
@@ -37,6 +57,7 @@ async function callbackProxy(app, restart, owner) {
       for await (const data of request) body += data;
       const ref = request.headers["idempotency-key"];
       assert(ref && JSON.parse(body).actionReference === ref);
+      assert(equal(request.headers.authorization ?? "", "Bearer " + app().store.settings.grantSecret));
       const prior = attempts.get(ref);
       const receipts = () => subscription(app().store, owner).receipts.length;
       if (!prior) {
@@ -51,6 +72,14 @@ async function callbackProxy(app, restart, owner) {
       } else {
         assert(prior.body === body, "retry changed the frozen delivery");
         prior.count++;
+        if (maybeApply && prior.count === 2 && attempts.size === 1) {
+          assert.equal(receipts(), 0);
+          assert(maybeApply(app().store, JSON.parse(body), ref).accepted);
+          assert.equal(receipts(), 1);
+          prior.receipt = subscription(app().store, owner).receipts[0];
+          response.destroy();
+          return;
+        }
       }
       const result = await fetch(new URL(request.url, app().server.url), {
         method: "POST",
@@ -65,6 +94,11 @@ async function callbackProxy(app, restart, owner) {
       });
       assert(result.ok && (await result.json()).accepted);
       assert.equal(receipts(), attempts.size);
+      if (prior?.receipt) {
+        const current = subscription(app().store, owner).receipts.find((item) => item.actionReference === ref);
+        assert.deepEqual(current, prior.receipt);
+        console.log("Predecessor applied pending callback. Candidate acknowledged the identical receipt.");
+      }
       if (!prior) {
         assert.equal(attempts.size, 2);
         await restart();
@@ -84,6 +118,7 @@ async function callbackProxy(app, restart, owner) {
   });
   return {
     port: proxy.address().port,
+    predecessor: Boolean(maybeApply),
     async verify() {
       await until(
         () => errors.length || [...attempts.values()].filter((a) => a.count > 1).length === 2,
@@ -92,7 +127,7 @@ async function callbackProxy(app, restart, owner) {
       if (errors.length) throw errors[0];
       assert.deepEqual(
         [...attempts.values()].map((a) => a.count),
-        [2, 2],
+        [maybeApply ? 3 : 2, 2],
       );
     },
     close() {
@@ -130,6 +165,8 @@ export async function recoveryScenario({ app, restart, reporters, owner, peer, c
     owner,
   );
 
+  // Keep two ordinary clients on their original sockets across the version change.
+  const maybePool = proxy.predecessor ? ordinaryControl() : undefined;
   async function interrupt() {
     // Reuse the original paired connections after the late renewal. Advance only
     // management's clock, leaving the Gate deadlines on real time.
@@ -154,14 +191,33 @@ export async function recoveryScenario({ app, restart, reporters, owner, peer, c
 
   return {
     callbackPort: proxy.port,
-    stop: proxy.close,
+    stop() {
+      proxy.close();
+      maybePool?.close();
+    },
     async work(board) {
-      if (board === "205") return interrupt();
+      if (board === "205") {
+        if (maybePool) {
+          const prior = subscription(app().store, owner);
+          assert.equal(prior.receipts.length, 1);
+          await maybePool.second("across receiver rollback");
+          const after = subscription(app().store, owner);
+          assert.deepEqual(after.receipts, prior.receipts);
+          assert.equal(after.expiresAt, prior.expiresAt);
+        }
+        return interrupt();
+      }
       assert.equal(board, "601");
       for (const reporter of reporters) reporter.send();
     },
     async beforeDelivery(index) {
       if (index === 1) {
+        if (maybePool) {
+          const prior = view().subscription.expiresAt;
+          await maybePool.ready();
+          await maybePool.first();
+          assert.equal(view().subscription.expiresAt, prior);
+        }
         assert(view().subscription.paused);
         assert.equal(receiptCount(), 0);
         assert.equal(initial, readCounts(), "lapsed telemetry was stored");
@@ -206,7 +262,10 @@ export async function recoveryScenario({ app, restart, reporters, owner, peer, c
       );
       assert.equal(count("SELECT COUNT(*) n FROM outbox WHERE device IS NOT NULL"), 2);
       console.log(
-        "Two management restarts, four callback attempts, two receipts, one offline and one recovery alert.",
+        JSON.stringify({
+          managementRestarts: 2, callbackAttempts: proxy.predecessor ? 5 : 4,
+          predecessorApplied: proxy.predecessor, receipts: 2, offline: 1, recovered: 1,
+        }),
       );
     },
   };

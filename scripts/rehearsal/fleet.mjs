@@ -101,6 +101,7 @@ async function installSimulator(page, host) {
     window.fleetSockets = [];
     window.fleetRevocations = [];
   });
+  return devices;
 }
 
 async function connect(page, index, expectRevoked = false) {
@@ -196,7 +197,7 @@ async function checkExport(page, count, sequence) {
 }
 
 /** Run after a fresh virtual passkey login. Restrict this test to the regtest host or localhost. */
-export async function rehearseFleet(page, phase) {
+export async function pairFleet(page, phase) {
   const { origin, hostname: host, protocol } = new URL(page.url());
   check(
     origin === "https://" + hostname || (host === "localhost" && protocol === "http:"),
@@ -208,7 +209,7 @@ export async function rehearseFleet(page, phase) {
   });
   check(empty, "requires empty test fleet");
   phase("Pairing two simulated USB miners with fresh passkey checks");
-  await installSimulator(page, host);
+  const devices = await installSimulator(page, host);
   const labels = ["Test Workshop", "Test Studio"];
   for (const label of labels) {
     await page.getByRole("button", { name: "+ Pair miner" }).click();
@@ -224,6 +225,23 @@ export async function rehearseFleet(page, phase) {
   }
   await page.waitForFunction(() => document.querySelectorAll("tbody tr .ok").length === 2);
   await checkExport(page, 2, 1);
+  return {
+    labels,
+    proof: (index, nonce) => devices[index]("pair", nonce),
+    async refresh(sequence) {
+      for (const index of [0, 1]) await send(page, index, sequence);
+      await page.waitForFunction(async (n) => {
+        const devices = (await (await fetch("/api/fleet")).json()).devices;
+        return devices.length === 2 && devices.every((device) => device.sample?.sequence === n);
+      }, sequence);
+      await checkExport(page, 2, sequence);
+    },
+  };
+}
+
+export async function rehearseFleet(page, phase) {
+  const { labels } = await pairFleet(page, phase);
+  const { protocol } = new URL(page.url());
   phase("Checking scoped revocation and telemetry continuity");
   await revoke(page, labels[0], 0);
   await connect(page, 0, true);

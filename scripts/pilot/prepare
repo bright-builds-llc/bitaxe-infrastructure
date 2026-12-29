@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Run from the regtest host with only a Dockerfile in the disposable directory.
+set -euo pipefail
+test "$(cat /opt/bitaxe/chain)" = regtest
+test "$(uname -m)" = x86_64
+[[ $PWD =~ ^/var/tmp/m4-[a-f0-9]{16}$ ]]
+test ! -e bin
+umask 022
+mkdir bin gate management pool
+extract() {
+    local project=$1 repo=$2 commit=$3
+    shift 3
+    local checkout="../${PWD##*/}.$project"
+    git init -q --bare "$checkout"
+    git -C "$checkout" fetch -q --depth=1 "https://github.com/bright-builds-llc/$repo.git" "$commit"
+    git -C "$checkout" archive "$commit" "$@" | tar xf - -C "$project"
+}
+extract gate bitaxe-turnstile-system b1ba3562b62fc9c1da7b4ffc7b388982a5bacaf0 package.json bun.lock scripts web conformance reference integration/hydra-solo
+extract management bitaxe-worker-management 6c1ddf1ac43b41ebd0671557c47a5c784b127378 package.json bun.lock test/helpers.ts
+extract pool hydrapool 95e9c11ab3f0718ac898d55a8e22421ef4512e56 scripts/p1
+copy_image() (
+    local id
+    id=$(docker create --network none "sha256:$1" /bin/true)
+    trap 'docker rm -v "$id" >/dev/null' EXIT
+    shift
+    while (($# > 0)); do
+        docker cp "$id:$1" "$2"
+        shift 2
+    done
+)
+copy_image 75004cfe92b5f0f78d3c4a0a8b73136c91cf14316879d25f725887bd0c32f08d \
+    /app/dist gate/ /usr/local/bin/gate-authority bin/ /usr/local/bin/pool-adapter bin/ \
+    /usr/local/bin/reference-service bin/ /usr/local/bin/regtest-threshold bin/
+copy_image ee792fd7da958b97cacfee60a82a47438ed76f538e03cb00fb57d85bf8786d5b /app/src management/ /app/dist management/
+copy_image ec82c09c7808def9d2e0d07462e4e1cc1fae29a964d3ac3fdd7646762f920148 /usr/local/bin/hydrapool bin/
+chmod -R a+rX bin gate management pool
+docker build --iidfile ../"${PWD##*/}".image -f Dockerfile . >../"${PWD##*/}".build 2>&1

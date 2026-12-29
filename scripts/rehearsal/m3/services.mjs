@@ -7,22 +7,25 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { createServer } from "node:net";
 import { generateGateDeploymentKeys } from "../../../../bitaxe-turnstile-system/scripts/gate-deployment-keys";
-import { admittedPage } from "../../preflight/page.mjs";
 import { buildSimulators } from "../../preflight/build-simulator.mjs";
 import { listenSoftware } from "../../preflight/pool-earned-software.mjs";
 import { listen } from "../../preflight/pool-gated.mjs";
 import { payoutScript, hostname, endpoint } from "../worker.mjs";
-import { coordinatedDrill } from "./restore.mjs";
-import { independence } from "./independence.mjs";
+import { coordinatedDrill, verifyPartialWork } from "./restore.mjs";
+import { independence, stopGate } from "./independence.mjs";
+import { journeyFleet } from "./journey-fleet.mjs";
 import { localFleet } from "./fleet.mjs";
 
+const sandbox = process.env.M4_SANDBOX === "isolated";
+const interruption = process.argv[2] === "--interruption";
+if (interruption) assert(sandbox, "The interruption drill requires the isolated guest");
 const tmp = process.env.M3_TMP;
 const gate = "../bitaxe-turnstile-system";
 const origin = "https://" + hostname;
 const { PGPORT, PGUSER, PGPASSWORD, BWG_TEST_EXECUTABLE } = process.env;
 assert(/^m3_[0-9a-f]{32}$/.test(PGUSER) && /^\d+$/.test(PGPORT) && /^\/tmp\/fleet-m3\.\w+$/.test(tmp));
 const database = (role) =>
-  "postgres://" + PGUSER + ":" + PGPASSWORD + "@127.0.0.1:" + PGPORT + "/" + PGUSER + "_" + role;
+  "postgres://" + PGUSER + ":" + PGPASSWORD + "@127.0.0.1:" + PGPORT + "/" + (sandbox ? "regtest" : PGUSER) + "_" + role;
 const secret = () => randomBytes(32).toString("base64url");
 const addr = (port) => "127.0.0.1:" + port;
 const url = (port) => "http://" + addr(port);
@@ -42,7 +45,8 @@ function role(binary, vars, ...args) {
   const proc = Bun.spawn([binary, ...args], {
     cwd: binary === "bun" ? tmp : gate,
     env: { PATH: process.env.PATH, ...vars },
-    stderr: "inherit",
+    // Expected forwarding failures contain challenge paths. Keep the fixture trace on private tmpfs.
+    stderr: interruption && binary === "bun" ? Bun.file(tmp + "/front.log") : "inherit",
     stdout: "ignore",
   });
   if (["target/debug/gate-authority", "target/debug/pool-adapter"].includes(binary)) {
@@ -63,11 +67,20 @@ const key = createPrivateKey({
 });
 const { x } = createPublicKey(key).export({ format: "jwk" });
 const management = "../bitaxe-worker-management";
-const pinned = (await Bun.file("scripts/staging/prepare").text()).match(/^revision=([a-f0-9]{40})$/m)?.[1];
-const git = (...args) => execFileSync("git", ["-C", management, ...args], { encoding: "utf8" }).trim();
-assert.equal(git("rev-parse", "HEAD"), pinned, "Unexpected management revision");
-assert.equal(git("status", "--porcelain", "--", "src", "web", "test"), "");
-const page = await admittedPage(keys.publicKeys, await Bun.file(".codex/preflight/live.json").json());
+async function rehearsalPage() {
+  if (sandbox) {
+    assert(BWG_TEST_EXECUTABLE);
+    assert.equal((await Bun.file("/run/bwg-chain").text()).trim(), "regtest");
+    return (await import("../../pilot/guest.mjs")).sandboxPage(keys.publicKeys);
+  }
+  const pinned = (await Bun.file("scripts/staging/prepare").text()).match(/^revision=([a-f0-9]{40})$/m)?.[1];
+  const git = (...args) => execFileSync("git", ["-C", management, ...args], { encoding: "utf8" }).trim();
+  assert.equal(git("rev-parse", "HEAD"), pinned, "Unexpected management revision");
+  assert.equal(git("status", "--porcelain", "--", "src", "web", "test"), "");
+  const { admittedPage } = await import("../../preflight/page.mjs");
+  return admittedPage(keys.publicKeys, await Bun.file(".codex/preflight/live.json").json());
+}
+const page = await rehearsalPage();
 await buildSimulators(page, tmp + "/", { kid, x });
 const serviceAddress = "bcrt1q" + "p".repeat(32) + "mlndth";
 const minerAddress = "bcrt1q" + "z".repeat(32) + "gyzy8e";
@@ -85,7 +98,11 @@ const grantSecret = secret();
 const restore = process.argv[2] === "--restore";
 const recovery = restore || process.argv[2] === "--recovery";
 if (recovery) assert(BWG_TEST_EXECUTABLE);
-const fleet = await localFleet(origin, grantSecret, url(reference), recovery);
+const journey = process.argv[2] === "--journey";
+if (journey) assert(BWG_TEST_EXECUTABLE);
+const fleet = journey
+  ? journeyFleet(origin, grantSecret, url(reference))
+  : await localFleet(origin, grantSecret, url(reference), recovery);
 const callbackPort = fleet.callbackPort ?? fleet.port;
 const credentials = {
   BWG_SERVICE_CLIENT_ID: keys.serviceCredential.clientId,
@@ -110,7 +127,7 @@ async function run() {
   ]) {
     cpSync(gate + "/" + name, tmp + "/" + name, { recursive: true });
   }
-  await Bun.write(tmp + "/page.json", JSON.stringify({ ...page, maybeManagementRenewal: renewed }));
+  await Bun.write(tmp + "/page.json", JSON.stringify({ ...page, maybeManagementRenewal: renewed, ...(journey ? { maybeManagementSignup: true } : {}) }));
   role("target/debug/gate-authority", {
     ...credentials,
     ...split,
@@ -189,7 +206,7 @@ async function run() {
   }
   console.log(
     "Disposable Gate and fleet ready",
-    renewed ? "(synthetic delivery test)" : "(reject-all control)",
+    interruption ? "(CPU-only interruption)" : renewed ? "(synthetic delivery test)" : "(reject-all control)",
   );
   if (process.argv[2] === "--independence") {
     assert(renewed);
@@ -213,35 +230,65 @@ async function run() {
       serviceAddress,
       renewed,
       recovery,
+      journey,
+      interruption,
+      checkExport: journey && (await Bun.file(management + "/src/account-data.ts").exists()),
     }) + "\n",
   );
   client.stdin.end();
-  let deliveries = 0;
+  const delivered = new Set();
+  let interrupted = false;
   for await (const line of createInterface({ input: Readable.fromWeb(client.stdout) })) {
     if (line.startsWith("start ")) {
       const board = line.slice(6);
       fleet.active.add(board);
       if (recovery) await fleet.work(board);
+    } else if (line === "interrupt") {
+      assert(interruption && !interrupted && fleet.active.size === 1 && fleet.active.has("601"));
+      assert.equal(pool.stats.expectedHashes, 429);
+      await fleet.beforeInterruption();
+      await stopGate(restartable.slice(), [authority, accepted, registry, proxy]);
+      interrupted = true;
+      console.log("Verified partial work. Authority and adapter listeners closed.");
     } else if (line === "stop") fleet.active.clear();
     else if (line.startsWith("delivery ")) {
-      assert(renewed && pool.stats.expectedHashes === 429 * (deliveries + 1));
-      deliveries++;
-      if (recovery) await fleet.beforeDelivery(deliveries);
+      assert(!interruption, "Synthetic completion is forbidden for interruption");
+      assert(/^delivery challenge_[a-f0-9]{32}$/.test(line));
+      const challenge = line.slice(9);
+      assert(!delivered.has(challenge), "Repeated threshold request");
+      assert(renewed && pool.stats.expectedHashes === 429 * (delivered.size + 1));
+      if (journey) fleet.beforeDelivery(delivered.size);
+      delivered.add(challenge);
+      if (recovery) await fleet.beforeDelivery(delivered.size);
+      if (sandbox) {
+        execFileSync("/usr/local/bin/regtest-threshold", [challenge], {
+          env: { BWG_POOL_ADAPTER_DATABASE_URL: database("adapter"), BWG_SPLIT_NETWORK: "regtest" },
+          stdio: "pipe",
+        });
+        continue;
+      }
       execFileSync(BWG_TEST_EXECUTABLE, ["--ignored", "--exact", "simulated_delivery"], {
         env: {
           PGPASSWORD,
           BWG_TEST_PORT: PGPORT,
           BWG_TEST_ID: PGUSER.slice(3),
           BWG_SPLIT_NETWORK: "regtest",
-          BWG_TEST_CHALLENGE: line.slice(9),
+          BWG_TEST_CHALLENGE: challenge,
         },
         stdio: "pipe",
       });
     } else console.log(line);
   }
   assert.equal(await client.exited, 0);
-  assert.equal(deliveries, renewed ? 2 : 0);
-  if (renewed) assert.equal(pool.stats.expectedHashes, 858);
+  if (interruption) {
+    assert(interrupted && delivered.size === 0 && fleet.active.size === 0);
+    assert.equal(pool.stats.expectedHashes, 429);
+    verifyPartialWork();
+    await fleet.checkInterruption();
+    return;
+  }
+  assert.equal(delivered.size, journey ? 3 : renewed ? 2 : 0);
+  if (renewed) assert.equal(pool.stats.expectedHashes, 429 * delivered.size);
   await fleet.check();
   return maybeRestore;
 }
