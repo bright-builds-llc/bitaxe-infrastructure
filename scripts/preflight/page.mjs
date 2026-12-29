@@ -16,7 +16,7 @@ const selected = profile(process.env.BWG_PREVIEW_PROFILE);
 const { imageCommit } = selected;
 const offline = selected.inventory !== undefined;
 const workspace = firmware + "/build/" + selected.archive;
-const source = offline ? workspace + "/offline" : firmware;
+const source = offline ? workspace + "/" + selected.sourceDirectory : firmware;
 const archive = offline ? workspace + "/private/" : firmware + "/build/m2/" + selected.archive + "/";
 const gateCommit =
   selected.archive === "isolated-preflight"

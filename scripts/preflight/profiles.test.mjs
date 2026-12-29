@@ -55,7 +55,7 @@ test("M4 explicitly admits the private system-font image and preserves the prior
   assert.throws(() => verifyImage(current, manifest));
   assert.throws(() => verifyImage(m4, new Map(manifest).set("esp-miner.bin", current.application)));
   assert.throws(() => verifyImage(m4, new Map(manifest).set("esp-miner.elf", current.elf)));
-  assert.throws(() => profile("m4-ultra"));
+  assert.throws(() => profile("m4"));
 });
 
 test("M4 narrows the verified list to one Gamma without changing the source configuration", () => {
@@ -86,4 +86,32 @@ test("M4 narrows the verified list to one Gamma without changing the source conf
   ]) {
     assert.throws(() => selectWorkers({ ...config, ...changes }, m4));
   }
+});
+
+test("the shared heartbeat application only offers the Ultra in its private profile", () => {
+  // Arrange
+  const ultra = profile("m4-ultra");
+  const gamma = profile("m4-gamma");
+  const worker = { expectedAppElfSha256: ultra.elf, expectedFirmwareSourceCommit: ultra.imageCommit };
+  const models = [
+    { workerId: "bitaxe-601", maybeBoard: { model: "bitaxe-gamma", revision: "601" } },
+    { workerId: "bitaxe-205", maybeBoard: { model: "bitaxe-ultra", revision: "205" } },
+  ];
+  const config = { workers: models, worker };
+  const manifest = new Map([["esp-miner.bin", ultra.application], ["esp-miner.elf", ultra.elf]]);
+
+  // Act
+  const selected = selectWorkers(config, ultra);
+
+  // Assert
+  verifyImage(ultra, manifest);
+  assert.deepEqual(selected.workers, [models[1]]);
+  assert.equal(config.workers.length, 2);
+  assert.throws(() => verifyImage(gamma, manifest));
+  assert.throws(() => selectWorkers(config, gamma));
+  assert.throws(() => selectWorkers(config, { ...ultra, board: "601" }));
+  assert.throws(() => selectWorkers({ ...config, workers: [models[0]] }, ultra));
+  assert.throws(() => selectWorkers({ ...config, workers: [models[1], models[1]] }, ultra));
+  assert.throws(() => selectWorkers({ ...config, maybeManagementRenewal: true }, ultra));
+  assert.throws(() => selectWorkers({ ...config, maybeStandardWorker: {} }, ultra));
 });

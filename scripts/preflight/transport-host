@@ -61,8 +61,9 @@ revision=$(cat runtime/gate.revision)
 legacy=058b913d326991b3c65d6eb74603af880ce2b986
 case "${profile:?expected profile}" in
 current) [[ $revision != "$legacy" ]] || exit 1 ;;
-m4-gamma)
-    [[ $operation == open && ${board:-} == 601 && $revision == b1ba3562b62fc9c1da7b4ffc7b388982a5bacaf0 ]] || exit 1
+m4-gamma | m4-ultra)
+    [[ $profile:${board:-} == m4-gamma:601 || $profile:${board:-} == m4-ultra:205 ]] || exit 1
+    [[ $operation == open && $revision == b1ba3562b62fc9c1da7b4ffc7b388982a5bacaf0 ]] || exit 1
     [[ ${digest:-} == faf0de8be04c2b557eacb22dad0613ba650393107c11a7f29b5605afdda0f2e3 ]] || exit 1
     ;;
 historical) [[ $revision == "$legacy" && $operation == open ]] || exit 1 ;;
@@ -93,6 +94,12 @@ jq -e --slurpfile base runtime/page.json --arg revision "$revision" --arg profil
        .workers[0].maybeBoard=={"model":"bitaxe-gamma","revision":"601"} and
        .worker.expectedFirmwareSourceCommit=="4b9a32b15f4e58a006a72cfae83ad1b316435e4e" and
        .worker.expectedAppElfSha256=="a9b4de033e6abebacf1b2c458552f837d65f195c4a630a3003835259d0c0fef0" and
+       .maybeManagementSignup==true
+     elif $profile=="m4-ultra" then
+       (.workers|length)==1 and .workers[0].workerId=="bitaxe-205" and
+       .workers[0].maybeBoard=={"model":"bitaxe-ultra","revision":"205"} and
+       .worker.expectedFirmwareSourceCommit=="3ad35c65a7ae9c082ebd10031cf678463a8d645a" and
+       .worker.expectedAppElfSha256=="edf7491084a05d8da8f8f148ef6b2fc5fa7bf69603ce4897a5aa6ea27d274a59" and
        .maybeManagementSignup==true
      else ([.workers[].maybeBoard.revision] | sort)==["205","601"] end) and
     (has("maybeStandardWorker")|not) and (has("maybeManagementRenewal")|not)

@@ -13,12 +13,24 @@ export function profile(name = "current") {
     case "m4-gamma":
       return {
         archive: "m4-offline-75de2736",
+        sourceDirectory: "offline",
         board: "601",
         imageCommit: "4b9a32b15f4e58a006a72cfae83ad1b316435e4e",
         application: "28fa3d300b1d62282451f998cb2ec08e786f8497a57dbc96897c266e0604d5f5",
         elf: "a9b4de033e6abebacf1b2c458552f837d65f195c4a630a3003835259d0c0fef0",
         source: "25beb2ebfaaa02a115c7f223d3694b0336a3ef235ca36012c06978d94f764f09",
         inventory: "03eb675b85b984ab34d2864cf4960bfafc1e4ec5ade7c5434c1ac199a716734b",
+      };
+    case "m4-ultra":
+      return {
+        archive: "heartbeat-arms",
+        sourceDirectory: "tree",
+        board: "205",
+        imageCommit: "3ad35c65a7ae9c082ebd10031cf678463a8d645a",
+        application: "d2d5b9c9536b4fa27022cdf2ac6e384d02b91c191fa9d30a6df253414a211226",
+        elf: "edf7491084a05d8da8f8f148ef6b2fc5fa7bf69603ce4897a5aa6ea27d274a59",
+        source: "ef76bc8341f0126d951b81dfd141b4b9a702cb33668befa848c4ffa2e9b6bbda",
+        inventory: "1381af5cd7922ecb65182dc43772215f32193b1059a622dcdaf530e311609a01",
       };
     case "historical":
       return {
@@ -50,13 +62,14 @@ export function verifyIssuer(trust, live) {
 /** Narrow the page only after checking both signed capabilities in the dual-board image. */
 export function selectWorkers(config, selected) {
   if (!selected.board) return config;
-  assert.equal(selected.board, "601");
+  const gamma = selected.board === "601";
+  assert.deepEqual(selected, profile(gamma ? "m4-gamma" : "m4-ultra"), "Unexpected board/image pair");
   assert.equal(config.worker.expectedFirmwareSourceCommit, selected.imageCommit);
   assert.equal(config.worker.expectedAppElfSha256, selected.elf);
   const workers = config.workers.filter((worker) => worker.maybeBoard?.revision === selected.board);
-  assert.equal(workers.length, 1, "Expected exactly one Gamma");
-  assert.equal(workers[0].maybeBoard.model, "bitaxe-gamma");
-  assert.equal(workers[0].workerId, "bitaxe-601");
+  assert.equal(workers.length, 1, "Expected exactly one selected board");
+  assert.equal(workers[0].maybeBoard.model, gamma ? "bitaxe-gamma" : "bitaxe-ultra");
+  assert.equal(workers[0].workerId, "bitaxe-" + selected.board);
   assert(!("maybeStandardWorker" in config) && !("maybeManagementRenewal" in config));
   return { ...config, workers };
 }

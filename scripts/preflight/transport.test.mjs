@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { profile } from "./profiles.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync, execFileSync } from "node:child_process";
@@ -121,39 +122,46 @@ test("historical profile keeps the reject-all flow without a renewal page", (t) 
   assert.match(events(), /start bitaxe-hydrapool/);
 });
 
-test("private M4 transport requires the Gamma pins and reject-all mode before services switch", (t) => {
-  // Arrange
-  const { run, config, events, read } = fixture(t, "b1ba3562b62fc9c1da7b4ffc7b388982a5bacaf0");
-  const page = {
-    ...config,
-    workers: [{ workerId: "bitaxe-601", maybeBoard: { model: "bitaxe-gamma", revision: "601" } }],
-    worker: {
-      expectedFirmwareSourceCommit: "4b9a32b15f4e58a006a72cfae83ad1b316435e4e",
-      expectedAppElfSha256: "a9b4de033e6abebacf1b2c458552f837d65f195c4a630a3003835259d0c0fef0",
-    },
-    maybeManagementSignup: true,
-  };
-  const encode = (p) => Buffer.from(JSON.stringify(p)).toString("base64");
-  const valid = { profile: "m4-gamma", page: encode(page) };
+for (const [name, model, board, peer] of [
+  ["m4-gamma", "bitaxe-gamma", "601", "205"],
+  ["m4-ultra", "bitaxe-ultra", "205", "601"],
+]) {
+  test(name + " requires matching board, source and ELF and reject-all mode before switching", (t) => {
+    // Arrange
+    const { run, config, events, read } = fixture(t, "b1ba3562b62fc9c1da7b4ffc7b388982a5bacaf0");
+    const selected = profile(name);
+    const page = {
+      ...config,
+      workers: [{ workerId: "bitaxe-" + board, maybeBoard: { model, revision: board } }],
+      worker: {
+        expectedFirmwareSourceCommit: selected.imageCommit,
+        expectedAppElfSha256: selected.elf,
+      },
+      maybeManagementSignup: true,
+    };
+    const encode = (p) => Buffer.from(JSON.stringify(p)).toString("base64");
+    const valid = { profile: name, board, page: encode(page) };
 
-  // Act and Assert
-  run("earned", valid, false);
-  run("open", { ...valid, board: "205" }, false);
-  run("open", { ...valid, STALE_REFERENCE: "1" }, false);
-  run("open", { ...valid, digest: "0".repeat(64) }, false);
-  for (const changes of [
-    { workers: config.workers },
-    { worker: { ...page.worker, expectedAppElfSha256: "1".repeat(64) } },
-    { worker: { ...page.worker, expectedFirmwareSourceCommit: "b".repeat(40) } },
-    { maybeManagementRenewal: true },
-    { maybeStandardWorker: {} },
-  ]) {
-    run("open", { ...valid, page: encode({ ...page, ...changes }) }, false);
-  }
-  assert.doesNotMatch(events(), /stop bitaxe-front/);
-  run("open", valid);
-  assert.deepEqual(JSON.parse(read("preview.json")), page);
-  assert.doesNotMatch(events(), /run bitaxe-preview-reference/);
-  run("close");
-  assert.match(events(), /start bitaxe-hydrapool/);
-});
+    // Act and Assert
+    run("earned", valid, false);
+    run("open", { ...valid, board: peer }, false);
+    run("open", { ...valid, STALE_REFERENCE: "1" }, false);
+    run("open", { ...valid, digest: "0".repeat(64) }, false);
+    for (const changes of [
+      { workers: config.workers },
+      { workers: [{ ...page.workers[0], workerId: "bitaxe-" + peer }] },
+      { worker: { ...page.worker, expectedAppElfSha256: "1".repeat(64) } },
+      { worker: { ...page.worker, expectedFirmwareSourceCommit: "b".repeat(40) } },
+      { maybeManagementRenewal: true },
+      { maybeStandardWorker: {} },
+    ]) {
+      run("open", { ...valid, page: encode({ ...page, ...changes }) }, false);
+    }
+    assert.doesNotMatch(events(), /stop bitaxe-front/);
+    run("open", valid);
+    assert.deepEqual(JSON.parse(read("preview.json")), page);
+    assert.doesNotMatch(events(), /run bitaxe-preview-reference/);
+    run("close");
+    assert.match(events(), /start bitaxe-hydrapool/);
+  });
+}
