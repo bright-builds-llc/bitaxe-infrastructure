@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Build the distinct operator image from allowlisted files. Never mount owner material in this check.
+set -euo pipefail
+test "$(cat /opt/bitaxe/chain)" = regtest
+[[ $PWD =~ ^/var/tmp/m4-[a-f0-9]{16}$ && $1 =~ ^[a-f0-9]{64}$ ]]
+test -d "$2"/candidate
+context=$(mktemp -d "$PWD/build.XXXXXXXX")
+teardown() {
+    if [[ -s $context.id ]]; then
+        image=$(cat "$context.id")
+        [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+        docker image rm --no-prune "$image" >/dev/null
+    fi
+    rm -rf "$context" "$context.id" "$context.log"
+}
+trap teardown EXIT
+mkdir "$context/bin" "$context/management"
+cp bin/{gate-authority,reference-service,pool-adapter} "$context/bin/"
+cp management/{package.json,bun.lock} "$context/management/"
+cp -R gate "$2"/{infra,candidate} "$context/"
+docker build --iidfile "$context.id" --build-arg "BUNDLE=$1" -f "$context/infra/scripts/acceptance/Dockerfile" "$context" >"$context.log" 2>&1
+image=$(cat "$context.id")
+[[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+echo "Isolated operator check $image"
+docker run --init --rm --log-driver none --network none --cap-drop ALL --read-only --security-opt no-new-privileges \
+    --pids-limit 256 --memory 1400m --memory-swap 1400m --tmpfs /tmp:rw,nosuid,nodev,size=768m "$image" check

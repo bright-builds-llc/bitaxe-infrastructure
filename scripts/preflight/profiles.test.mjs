@@ -115,3 +115,29 @@ test("the shared heartbeat application only offers the Ultra in its private prof
   assert.throws(() => selectWorkers({ ...config, maybeManagementRenewal: true }, ultra));
   assert.throws(() => selectWorkers({ ...config, maybeStandardWorker: {} }, ultra));
 });
+
+test("heartbeat Gamma selects its signed 601 capability independently from both older previews", () => {
+  // Arrange
+  const selected = profile("m4-gamma-heartbeat");
+  const gamma = { workerId: "bitaxe-601", maybeBoard: { model: "bitaxe-gamma", revision: "601" } };
+  const ultra = { workerId: "bitaxe-205", maybeBoard: { model: "bitaxe-ultra", revision: "205" } };
+  const worker = {
+    expectedAppElfSha256: selected.elf,
+    expectedFirmwareSourceCommit: selected.imageCommit,
+  };
+  const config = { worker, workers: [gamma, ultra] };
+
+  // Act
+  const result = selectWorkers(config, selected);
+
+  // Assert
+  assert.deepEqual(result.workers, [gamma]);
+  assert.equal(selected.imageCommit, profile("m4-ultra").imageCommit);
+  assert.notEqual(selected.imageCommit, profile("m4-gamma").imageCommit);
+  assert.throws(() => selectWorkers(config, { ...selected, board: "205" }));
+  assert.throws(() => selectWorkers(config, { ...selected, application: "a".repeat(64) }));
+  assert.throws(() => selectWorkers({ ...config, worker: { ...worker, expectedAppElfSha256: "a".repeat(64) } }, selected));
+  assert.throws(() => selectWorkers({ ...config, workers: [ultra] }, selected));
+  assert.throws(() => selectWorkers({ ...config, workers: [gamma, gamma] }, selected));
+  assert.throws(() => selectWorkers({ ...config, workers: [{ ...gamma, maybeBoard: { ...gamma.maybeBoard, model: "bitaxe-ultra" } }] }, selected));
+});

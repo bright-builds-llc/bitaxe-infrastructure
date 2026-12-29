@@ -2,8 +2,15 @@
 # Begin on a closed, already running Ohio host. This command never opens access or powers compute.
 set -euo pipefail
 umask 077
+suite="--components --journey --restore --independence --zero --interruption"
+selection=()
+if [[ ${1:-} == --admission ]]; then
+    shift
+    suite="--components --admission --sealed"
+    selection=(--admission)
+fi
 if [[ $# != 3 || ! $3 =~ ^[0-9a-f]{64}$ ]]; then
-    echo 'Usage: hosted verified-public-preflight management-checkout reviewed-bundle-sha256' >&2
+    echo 'Usage: hosted [--admission] verified-public-preflight management-checkout reviewed-bundle-sha256' >&2
     exit 2
 fi
 inputs=$(cd "$1" && pwd -P)
@@ -45,7 +52,7 @@ assert_closed() {
         cat ../staging/health
     } | ../staging/host regtest >/dev/null
 }
-sha=$(python3 -B pack.py "$inputs" "$tmp/input.tgz" --candidate "$candidate")
+sha=$(python3 -B pack.py "$inputs" "$tmp/input.tgz" --candidate "$candidate" ${selection[@]+"${selection[@]}"})
 [[ $sha == "$3" ]] || {
     echo "Review the exact source bundle first" >&2
     exit 1
@@ -65,7 +72,7 @@ started=true
 assert_closed
 {
     echo "cd /var/tmp/$window"
-    echo "set -- $sha --components --journey --restore --independence --zero --interruption"
+    echo "set -- $sha $suite"
     cat launch
 } | ../staging/host regtest
 assert_closed

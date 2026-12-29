@@ -8,6 +8,7 @@ import { verifyWorkerControllerCapability } from "../../../bitaxe-turnstile-syst
 import { WORKER_SERIAL_MANIFEST } from "../../../bitaxe-turnstile-system/web/worker-serial.ts";
 import { parseWorkerDeploymentTrust } from "../../../bitaxe-turnstile-system/web/worker-deployment-trust.ts";
 
+import { m4Page } from "./m4.mjs";
 import { profile, selectWorkers, verifyImage, verifyIssuer } from "./profiles.mjs";
 
 const root = ".codex/preflight/";
@@ -100,7 +101,10 @@ export async function admittedPage(publicKeys, live) {
 
 if (import.meta.main) {
   const config = await admittedPage(json(root + "jwks.json"), json(root + "live.json"));
-  writeFileSync(root + "page.json", JSON.stringify({ ...config, maybeManagementSignup: true }), {
+  const action = process.env.BWG_M4_ACTION;
+  if (!selected.requiresAction) assert(action === undefined, "Action requires m4-gamma-heartbeat");
+  const page = selected.requiresAction ? m4Page(config, action) : { ...config, maybeManagementSignup: true };
+  writeFileSync(root + "page.json", JSON.stringify(page), {
     mode: 0o600,
   });
   console.log("Both signed capabilities and the supplied isolated lease key match.");

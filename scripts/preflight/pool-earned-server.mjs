@@ -43,12 +43,10 @@ function connection(socket, terms, token, run) {
     run.seen.add(result.hash);
     run.stats.accepted++;
     run.stats.expectedHashes += Number(result.work);
-    run.report();
+    sealed = run.stats.expectedHashes >= run.limits.budget;
     reply(true);
-    if (run.stats.expectedHashes >= run.limits.budget) {
-      sealed = true;
-      run.complete(socket);
-    }
+    if (sealed) run.complete(socket);
+    run.report();
   }
 
   function handle({ id, method, params }) {
@@ -123,30 +121,45 @@ function connection(socket, terms, token, run) {
 /** A single bounded run. Reconnects get fresh jobs and share the original budget and deadline. */
 export async function startVerifier(terms, limits, maybeReport) {
   const stats = { sessions: 0, difficulty: limits.difficulty, accepted: 0, rejected: 0, expectedHashes: 0 };
+  const sessionLimit = limits.singleSession ? 1 : maxSessions;
+  if (limits.singleSession) {
+    const { action, policy, budget } = limits;
+    Object.assign(stats, { action, policy, budget, terminal: "running" });
+  }
   const clients = new Set();
   const run = {
     limits, stats, seen: new Set(), deadline: performance.now() + limits.lifetime,
-    close, complete, report: () => maybeReport?.({ ...stats }),
+    close: expire, complete, report: () => maybeReport?.({ ...stats }),
   };
   let finished = false;
   const server = createServer((socket) => {
-    if (finished || stats.sessions >= maxSessions || clients.size) return socket.destroy();
+    if (finished || stats.sessions >= sessionLimit || clients.size) return socket.destroy();
     stats.sessions++;
     run.report();
     clients.add(socket);
     socket.once("close", () => clients.delete(socket));
     connection(socket, terms, randomBytes(32).toString("hex"), run);
-    if (stats.sessions === maxSessions) server.close();
+    if (stats.sessions === sessionLimit) server.close();
   });
   function complete(socket) {
     finished = true;
+    if (limits.singleSession) {
+      stats.terminal = "complete";
+      // Sealing prevents further work. The last reply still needs its delivery window.
+      clearTimeout(timer);
+    }
     if (server.listening) server.close();
     // EOF tells the adapter to end the lease. Allow the independent delivery
     // worker to acknowledge the last share before the miner disconnects.
     const drain = setTimeout(() => socket.destroy(), 10_000);
     socket.once("close", () => clearTimeout(drain));
   }
+  function expire() {
+    if (limits.singleSession && !finished) stats.terminal = "timeout";
+    close();
+  }
   function close() {
+    if (stats.terminal === "running") stats.terminal = "stopped";
     finished = true;
     if (server.listening) server.close();
     for (const socket of clients) socket.destroy();
@@ -156,9 +169,11 @@ export async function startVerifier(terms, limits, maybeReport) {
     server.listen(limits.port, "127.0.0.1", resolve);
   });
   run.report();
-  const timer = setTimeout(close, limits.lifetime);
+  const timer = setTimeout(expire, limits.lifetime);
   const done = new Promise((resolve) => server.once("close", () => {
     clearTimeout(timer);
+    if (stats.terminal === "running") stats.terminal = "stopped";
+    if (limits.singleSession) run.report();
     resolve({ ...stats });
   }));
   return { port: server.address().port, close, done, get stats() { return { ...stats }; } };

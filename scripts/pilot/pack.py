@@ -17,7 +17,7 @@ PUBLIC = {
 FILES = {
     "pilot": "guest guest.mjs",
     "rehearsal": "fleet.mjs worker.mjs",
-    "rehearsal/m3": "browser.mjs fleet.mjs independence.mjs journey.mjs journey-fleet.mjs recovery.mjs restore.mjs services.mjs",
+    "rehearsal/m3": "browser.mjs check-job.mjs fleet.mjs independence.mjs journey.mjs journey-fleet.mjs recovery.mjs restore.mjs services.mjs",
     "preflight": "build-simulator.mjs simulator.mjs pool-earned-server.mjs pool-earned-software.mjs pool-earned-work.mjs pool-gated.mjs page.mjs profiles.mjs",
 }
 MANAGEMENT = {
@@ -41,8 +41,10 @@ def selected(root, groups):
             yield path.relative_to(root).as_posix(), path.read_bytes()
 
 
-def public_inputs(directory):
+def public_inputs(directory, admission=False):
     for name, expected in PUBLIC.items():
+        if admission and name == "page.json":
+            expected = "8054167232ea797493107edce0bed4b138e09e5632b98c7156a0c54ef305ccb9"
         data = (directory / name).read_bytes()
         if name == "page.json":
             page = json.loads(data)
@@ -67,14 +69,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("preflight", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--admission", action="store_true")
     parser.add_argument("--candidate", type=Path)
     args = parser.parse_args()
-    files = dict(public_inputs(args.preflight))
-    files.update(("infra/scripts/" + n, b) for n, b in selected(ROOT / "scripts", FILES))
+    files = dict(public_inputs(args.preflight, args.admission))
+    source = FILES.copy()
+    management = MANAGEMENT.copy()
+    if args.admission:
+        if not args.candidate:
+            parser.error("admission requires trial management")
+        source["acceptance"] = "Dockerfile boot seal operator.mjs check.mjs inspect.mjs front.mjs gate.mjs ledger.mjs routes.mjs runtime.mjs"
+        source["preflight"] += " m4.mjs"
+    files.update(("infra/scripts/" + n, b) for n, b in selected(ROOT / "scripts", source))
     if args.candidate:
         if digest((args.candidate / "bun.lock").read_bytes()) != "5cb15ac23644dad9a605885cdc126408bd23eed91541f632cf374f6663340e1d":
             raise ValueError("Management dependencies differ from the pinned Linux build")
-        files.update(("candidate/" + n, b) for n, b in selected(args.candidate.resolve(), MANAGEMENT))
+        if (args.candidate / "src/trial.ts").is_file():
+            management["src"] += " trial.ts trial-policy.ts"
+            management["test"] += " trial.test.ts"
+        elif args.admission:
+            parser.error("missing trial implementation")
+        files.update(("candidate/" + n, b) for n, b in selected(args.candidate.resolve(), management))
     data = bundle(files)
     with args.output.open("xb") as file:
         file.write(data)

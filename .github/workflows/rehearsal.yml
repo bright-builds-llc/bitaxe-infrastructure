@@ -10,8 +10,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: shellcheck scripts/pilot/{prepare,hosted,send,launch,guest,cleanup} scripts/release/{prepare,collect-regtest} scripts/preflight/{build-test-image,pool-certificate,prepare-trust,probe,rehearse,public-lease,transport,transport-host} scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest,m3/run}
+      - run: shellcheck scripts/acceptance/{boot,seal} scripts/pilot/{prepare,hosted,send,launch,guest,cleanup} scripts/release/{prepare,collect-regtest} scripts/preflight/{build-test-image,pool-certificate,prepare-trust,probe,rehearse,public-lease,transport,transport-host} scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest,m3/run}
       - run: scripts/staging/budget preview | jq -e '.Thresholds==[50,80,100] and .Budget.BudgetLimit.Amount=="150"'
-      - run: node --test scripts/rehearsal/*.test.mjs scripts/preflight/*.test.mjs
+      - run: node --test scripts/acceptance/*.test.mjs scripts/rehearsal/*.test.mjs scripts/preflight/*.test.mjs
       - run: python3 -B -m unittest discover -s scripts/release
       - run: python3 -B -m unittest discover -s scripts/pilot

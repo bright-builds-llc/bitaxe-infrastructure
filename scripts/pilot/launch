@@ -11,9 +11,14 @@ input=$(mktemp -d "$PWD/input.XXXXXXXX")
 trap 'rm -rf "$input"' EXIT
 tar xzf input.tgz -C "$input" --no-same-owner
 chmod -R a+rX "$input"
+digest=$1
 shift
 for mode in "$@"; do
     printf 'Isolated regtest %s\n' "$mode"
+    if [[ $mode == --sealed ]]; then
+        bash "$input/infra/scripts/acceptance/seal" "$digest" "$input"
+        continue
+    fi
     docker run --rm --log-driver none --init --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --pids-limit 512 --memory 2400m --memory-swap 2400m --shm-size 256m \
         --mount "type=bind,src=$input,dst=/inputs,readonly" --tmpfs /tmp:rw,nosuid,nodev,exec,size=1500m \

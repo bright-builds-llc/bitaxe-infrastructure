@@ -5,6 +5,8 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { checkPayout, payoutScript } from "../rehearsal/worker.mjs";
+import { listenM4, m4Action, verifyM4Report } from "./m4.mjs";
+import { startVerifier } from "./pool-earned-server.mjs";
 import { earnedConfig } from "./pool-earned.mjs";
 import { checkShare, issueJob, sessionTerms, stagedLimits } from "./pool-earned-work.mjs";
 import { listenSoftware, softwareLimits, softwareShare } from "./pool-earned-software.mjs";
@@ -219,4 +221,138 @@ test("malformed or excessive input never contributes work", async (t) => {
     assert.equal((await peer.reader.next()).done, true);
     assert.equal(run.stats.expectedHashes, 0);
   }
+});
+
+for (const [action, policy, power, shares] of [
+  ["signup", "account-creation.standard.v1", 44, 8],
+  ["renewal", "subscription_renewal_v1", 46, 32],
+]) {
+  test(action + " requires exactly the Gamma's first complete share crossing", () => {
+    // Arrange
+    const job = issueJob(sessionTerms(settings), token, 1700000000, stagedLimits("601"), 0);
+    const shareWork = Number(job.work);
+    const budget = 2 ** power;
+    const stats = {
+      action, policy, budget, difficulty: 512, sessions: 1, accepted: shares, rejected: 1,
+      expectedHashes: shareWork * shares, terminal: "complete",
+    };
+
+    // Act
+    const spec = m4Action(action);
+
+    // Assert
+    assert.equal(shareWork, 2_199_056_810_496);
+    assert.deepEqual(spec, { action, policy, budget, difficulty: 512, shareWork, shares });
+    assert.ok((shares - 1) * shareWork < budget && stats.expectedHashes >= budget);
+    assert.equal(verifyM4Report(action, stats), stats);
+    assert.throws(() => verifyM4Report(action === "signup" ? "renewal" : "signup", stats));
+    for (const change of [
+      { terminal: "running" }, { terminal: "timeout" }, { terminal: "stopped" },
+      { accepted: shares - 1, expectedHashes: (shares - 1) * shareWork },
+      { accepted: shares + 1, expectedHashes: (shares + 1) * shareWork },
+      { sessions: 2 }, { policy: "different" }, { expectedHashes: budget },
+      { difficulty: 1e-7 }, { budget: 429 }, { rejected: -1 },
+    ]) assert.throws(() => verifyM4Report(action, { ...stats, ...change }));
+  });
+
+  test(action + " verifier offers one hard Gamma job and cannot reconnect or reuse credentials", async (t) => {
+    // Arrange
+    const password = randomBytes(32).toString("hex");
+    const run = await listenM4({ minerAddress, serviceAddress, password, action });
+    t.after(() => run.close());
+    const peer = client(run);
+    const subscription = await peer.request("mining.subscribe", []);
+    const auth = await peer.request("mining.authorize", [minerAddress, password]);
+    assert.equal(auth.result, true);
+
+    // Act
+    const difficulty = (await peer.read()).params[0];
+    const job = (await peer.read()).params;
+    const tx = Buffer.from(job[2] + subscription.result[1] + "00".repeat(subscription.result[2]) + job[3], "hex");
+    const stale = await peer.request("mining.submit", [minerAddress, "expired", "00".repeat(8), job[7], "0".repeat(8)]);
+    const duplicate = await peer.request("mining.authorize", [minerAddress, password]);
+
+    // Assert
+    assert.equal(difficulty, 512);
+    assert.equal(job[1], "00".repeat(32));
+    assert.equal(job[6], "17010000");
+    checkPayout(tx, env.MINER_SCRIPT, env.SERVICE_SCRIPT);
+    assert.throws(() => checkPayout(tx, env.SERVICE_SCRIPT, env.MINER_SCRIPT));
+    assert.throws(() => softwareShare({ job, difficulty }), /software-only/);
+    assert.equal(stale.error[0], 21);
+    assert.equal(duplicate.error[0], 24);
+    assert.equal((await peer.reader.next()).done, true);
+    const report = await run.done;
+    assert.equal(report.terminal, "stopped");
+    assert.equal(report.expectedHashes, 0);
+    assert.equal(report.budget, 2 ** power);
+    assert.equal(report.sessions, 1);
+    await assert.rejects(listenM4({
+      ...settings, password, action: action === "signup" ? "renewal" : "signup",
+    }), /new upstream credential/);
+  });
+}
+
+test("M4 cannot select a scaled verifier, alternate profile, reused destination or arbitrary budget", async () => {
+  // Arrange
+  const request = { ...settings, action: "signup" };
+
+  // Act and Assert
+  for (const change of [
+    { action: undefined }, { action: "both" }, { action: ["signup"] },
+    { difficulty: 1e-7 }, { budget: 429 }, { lifetime: 0 }, { port: 3341 },
+    { board: "205" }, { password: "not-a-secret" }, { minerAddress: serviceAddress },
+    { serviceAddress: "bc" + serviceAddress.slice(4) }, { minerScript: env.SERVICE_SCRIPT },
+  ]) await assert.rejects(listenM4({ ...request, ...change }));
+});
+
+test("scaled socket fixture keeps the terminal reply open past its work deadline and drops surplus", async (t) => {
+  // Arrange. Lower target only in this transport test. Never pass this job through listenM4.
+  const run = await startVerifier(sessionTerms(settings), {
+    ...softwareLimits, singleSession: true, budget: 430, lifetime: 800,
+  });
+  t.after(() => run.close());
+  const peer = await activate(run);
+  const first = peer.share();
+  const last = peer.share("01".repeat(8));
+  const surplus = peer.share("02".repeat(8));
+
+  // Act
+  assert((await peer.request("mining.submit", first)).result);
+  assert.equal((await peer.request("mining.submit", first)).error[0], 22);
+  assert.equal(run.stats.terminal, "running");
+  peer.send("mining.submit", last);
+  peer.send("mining.submit", surplus);
+  const delivered = await peer.read();
+  await delay(900);
+
+  // Assert
+  assert.equal(delivered.result, true);
+  assert.equal(peer.socket.readableEnded, false);
+  peer.socket.end();
+  assert.equal((await peer.reader.next()).done, true);
+  const report = await run.done;
+  assert.equal(report.terminal, "complete");
+  assert.equal(report.accepted, 2);
+  assert.equal(report.rejected, 1);
+  assert.equal(report.expectedHashes, 858);
+  assert.throws(() => verifyM4Report("signup", report));
+});
+
+test("an incomplete single-session verifier times out without granting success", async (t) => {
+  // Arrange
+  const run = await startVerifier(sessionTerms(settings), {
+    ...softwareLimits, singleSession: true, lifetime: 500,
+  });
+  t.after(() => run.close());
+  const peer = await activate(run);
+
+  // Act
+  assert((await peer.request("mining.submit", peer.share())).result);
+  const report = await run.done;
+
+  // Assert
+  assert.equal(report.terminal, "timeout");
+  assert.equal(report.expectedHashes, 429);
+  assert.equal((await peer.reader.next()).done, true);
 });

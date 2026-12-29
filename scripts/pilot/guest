@@ -7,7 +7,7 @@ test "$(ls /sys/class/net)" = lo
 test "$(id -u)" != 0
 test ! -e /var/run/docker.sock
 case "$1" in
---journey | --independence | --restore | --components | --zero | --interruption) ;;
+--journey | --independence | --restore | --components | --zero | --interruption | --routes | --admission) ;;
 *) exit 2 ;;
 esac
 export PGUSER PGPASSWORD M3_TMP PGPORT=5432 PGHOST=127.0.0.1 HOME=/tmp
@@ -67,4 +67,8 @@ else
 fi
 cp -r /inputs/infra /tmp/bitaxe-infrastructure
 cd /tmp/bitaxe-infrastructure
-bun --no-env-file scripts/rehearsal/m3/services.mjs "$1"
+if [[ $1 == --admission ]]; then
+    bun --no-env-file scripts/acceptance/check.mjs "$1"
+else
+    bun --no-env-file scripts/rehearsal/m3/services.mjs "$1"
+fi

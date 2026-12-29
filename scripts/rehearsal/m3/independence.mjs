@@ -80,7 +80,10 @@ export function ordinaryControl() {
     },
     close() {
       clearTimeout(timeout);
-      if (control.exitCode === null) control.kill();
+      if (control.exitCode === null) {
+        control.stdin.end();
+        control.kill();
+      }
       return control.exited;
     },
   };

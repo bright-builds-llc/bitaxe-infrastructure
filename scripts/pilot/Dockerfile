@@ -28,4 +28,5 @@ RUN printf 'regtest\n' >/run/bwg-chain && mkdir -p /opt/drill/bitaxe-turnstile-s
     cd /opt/drill/bitaxe-turnstile-system/target/debug && \
     ln -s /usr/local/bin/gate-authority . && ln -s /usr/local/bin/pool-adapter . && ln -s /usr/local/bin/reference-service .
 WORKDIR /opt/drill/bitaxe-infrastructure
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx libnginx-mod-stream && rm -rf /var/lib/apt/lists/*
 USER ubuntu

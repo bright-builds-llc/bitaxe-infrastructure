@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# This entry point cannot start an ordinary pool or issue a synthetic threshold.
+set -euo pipefail
+umask 077
+test "$(ls /sys/class/net)" = lo
+test "$(cat /run/bwg-chain)" = regtest
+test ! -e /usr/local/bin/regtest-threshold
+test ! -e scripts/preflight/pool-earned-software.mjs
+test ! -e /var/run/docker.sock
+test "$(id -u)" != 0
+[[ $# == 1 && ($1 == check || $1 == supervised) ]]
+export M3_TMP PGUSER PGPASSWORD PGPORT=5432 PGHOST=127.0.0.1 HOME=/tmp
+M3_TMP=$(mktemp -d /tmp/fleet-m3.XXXXXXXX)
+PGUSER=m3_$(openssl rand -hex 16)
+PGPASSWORD=$(openssl rand -hex 32)
+printf '%s\n' "$PGPASSWORD" >"$M3_TMP/password"
+initdb -D "$M3_TMP/db" -U "$PGUSER" --auth=scram-sha-256 --pwfile="$M3_TMP/password" --locale=C -E UTF8 >/dev/null
+pg_ctl -D "$M3_TMP/db" -l "$M3_TMP/postgres.log" -o "-h 127.0.0.1 -k $M3_TMP" -w start >/dev/null
+trap 'pg_ctl -D "$M3_TMP/db" -m fast -w stop >/dev/null' EXIT
+bun --no-env-file scripts/acceptance/operator.mjs "$1"

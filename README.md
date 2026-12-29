@@ -100,6 +100,8 @@ Follow the [candidate verifier](scripts/release/README.md) for a clean source an
 
 Use the [closed Linux rehearsal](scripts/pilot/README.md) to run the M4 account journey, pending-work interruption, ordinary pool controls and four-store recovery in isolated containers. Keep the paired pilot and its data on their existing release.
 
+The [M4 work-only rehearsal](scripts/acceptance/README.md) checks the Gamma heartbeat profile, independent TLS routes and a disposable signup-to-renewal account. Run the software checks before scheduling a supervised board session.
+
 ## Offline checks
 
 Run `node --test scripts/rehearsal/*.test.mjs`, `shellcheck scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest}` and `bun scripts/bright-builds-check.ts all`. CI does not use live AWS credentials or hardware.

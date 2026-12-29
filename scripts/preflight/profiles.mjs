@@ -21,6 +21,8 @@ export function profile(name = "current") {
         source: "25beb2ebfaaa02a115c7f223d3694b0336a3ef235ca36012c06978d94f764f09",
         inventory: "03eb675b85b984ab34d2864cf4960bfafc1e4ec5ade7c5434c1ac199a716734b",
       };
+    case "m4-gamma-heartbeat":
+      return { ...profile("m4-ultra"), board: "601", requiresAction: true };
     case "m4-ultra":
       return {
         archive: "heartbeat-arms",
@@ -63,7 +65,8 @@ export function verifyIssuer(trust, live) {
 export function selectWorkers(config, selected) {
   if (!selected.board) return config;
   const gamma = selected.board === "601";
-  assert.deepEqual(selected, profile(gamma ? "m4-gamma" : "m4-ultra"), "Unexpected board/image pair");
+  const name = selected.requiresAction ? "m4-gamma-heartbeat" : gamma ? "m4-gamma" : "m4-ultra";
+  assert.deepEqual(selected, profile(name), "Unexpected board/image pair");
   assert.equal(config.worker.expectedFirmwareSourceCommit, selected.imageCommit);
   assert.equal(config.worker.expectedAppElfSha256, selected.elf);
   const workers = config.workers.filter((worker) => worker.maybeBoard?.revision === selected.board);

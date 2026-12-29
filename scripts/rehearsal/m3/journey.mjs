@@ -14,7 +14,7 @@ const api = (page, path, maybeBody) => page.evaluate(async ({ path, maybeBody })
   return { status: res.status, data: res.ok ? await res.json() : null };
 }, { path, maybeBody });
 
-async function accountPage({ browser, simulator }) {
+export async function accountPage({ browser, simulator, onAuthenticator }) {
   const context = await browser.newContext({ serviceWorkers: "block" });
   context.setDefaultTimeout(20000);
   await context.route("**/*", (route) =>
@@ -27,12 +27,13 @@ async function accountPage({ browser, simulator }) {
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: {
       protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
       isUserVerified: true, automaticPresenceSimulation: true,
     },
   });
+  onAuthenticator?.(cdp, authenticatorId);
   return page;
 }
 
@@ -135,7 +136,7 @@ async function earn(page, config, renewal) {
   }
 }
 
-async function enroll(page, config, email) {
+export async function enroll(page, config, email) {
   phase("Starting anonymous signup");
   const opened = await page.goto(origin + "/reference/account-creation.html");
   assert(opened.ok());
@@ -143,7 +144,7 @@ async function enroll(page, config, email) {
   await page.getByLabel("Email address").fill(email);
   await page.getByRole("button", { name: "Send verification code" }).click();
   await page.getByLabel("Verification code").waitFor();
-  assert.equal((await api(page, "/api/signup/email", { email: "other@journey.invalid" })).status, 409);
+  assert.equal((await api(page, "/api/signup/email", { email: "other@journey.invalid" })).status, config.otherRecipientStatus ?? 409);
   const code = await config.mailbox(email);
   assert(/^\d{8}$/.test(code), "Verification code unavailable");
   await page.getByLabel("Verification code").fill(code);
