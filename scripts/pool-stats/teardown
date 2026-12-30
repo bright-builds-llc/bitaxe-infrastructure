@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Only the uniquely tagged disposable stack is eligible for cleanup.
+set -euo pipefail
+export AWS_DEFAULT_REGION=us-east-2 AWS_REGION=us-east-2 AWS_PAGER=''
+name=${1:?supply the private rehearsal window name}
+[[ $name =~ ^degen-pool-stats-[a-f0-9]{16}$ ]]
+stack=$(aws cloudformation describe-stacks --stack-name "$name")
+jq -e --arg name "$name" '.Stacks[0] | .StackName==$name and any(.Tags[]; .Key=="Rehearsal" and .Value==$name) and any(.Tags[]; .Key=="Project" and .Value=="bitaxe-staging")' <<<"$stack" >/dev/null
+bucket=$(jq -r '.Stacks[0].Outputs[]? | select(.OutputKey=="Bucket") | .OutputValue' <<<"$stack")
+if [[ -n $bucket ]]; then
+    [[ $bucket == "$name"-store-* ]]
+    test "$(aws cloudformation describe-stack-resource --stack-name "$name" --logical-resource-id Store --query StackResourceDetail.PhysicalResourceId --output text)" = "$bucket"
+    aws s3api list-objects-v2 --bucket "$bucket" | jq -e 'all(.Contents[]?; .Key|test("^(code/[0-9a-f]{64}\\.zip|state/(retarget|week)\\.sqlite|published/((retarget|week)\\.json|negative-control))$"))' >/dev/null
+    for prefix in code state published; do
+        aws s3 rm "s3://$bucket/$prefix/" --recursive --only-show-errors
+    done
+fi
+aws cloudformation delete-stack --stack-name "$name"
+aws cloudformation wait stack-delete-complete --stack-name "$name"
+echo 'Temporary stack deleted.'

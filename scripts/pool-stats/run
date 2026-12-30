@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Run only in the Ohio staging account. Never change a pilot stack or production distribution.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+export AWS_DEFAULT_REGION=us-east-2 AWS_REGION=us-east-2 AWS_PAGER=''
+pool=../../../hydrapool-p1-port
+web=../../../degen-pool-web
+revision=4e83500b3183c152a36261df066cd82e71659b14
+capture="$pool/target/ordinary-regtest/collector-regtest/snapshots/ordinary.json"
+mode=${1:---replay}
+[[ $# -le 1 && ($mode == --live || $mode == --replay) ]] || exit 2
+if [[ $mode == --live ]]; then
+    gate=../../../bitaxe-turnstile-system
+    gate_revision=0ccc9435b5c32087cb9e8132b69393312d2a45da
+    test "$(git -C "$pool" rev-parse HEAD)" = "$revision"
+    git -C "$pool" diff --exit-code --quiet HEAD -- src Cargo.toml Cargo.lock
+    binary="$(cd "$pool" && pwd -P)/target/m4-publish/debug/hydrapool"
+    test -x "$binary"
+    "$binary" --help | grep -q -- '--ordinary-stats-dir'
+else
+    test -s "$capture"
+fi
+git -C "$web" merge-base --is-ancestor a1fd1e763365f099174252cafd44877f815ae0b1 HEAD
+../staging/budget check
+aws cloudformation describe-stacks --stack-name bitaxe-staging-regtest |
+    jq -e '.Stacks[0] | any(.Tags[]; .Key=="Project" and .Value=="bitaxe-staging") and any(.Parameters[]; .ParameterKey=="Chain" and .ParameterValue=="regtest")' >/dev/null
+window="degen-pool-stats-$(openssl rand -hex 8)"
+mkdir -p ../../.codex/tasks
+work=$(mktemp -d "../../.codex/tasks/$window.XXXXXX")
+work=$(cd "$work" && pwd -P)
+echo "Private window $window"
+mkdir "$work/bundle"
+for name in history ordinary publish; do
+    git -C "$pool" show "$revision:scripts/stats/$name.mjs" >"$work/bundle/$name.mjs"
+done
+cp stream.mjs handler.mjs "$work/bundle/"
+(cd "$work/bundle" && zip -q -X ../lambda.zip handler.mjs stream.mjs ordinary.mjs publish.mjs history.mjs)
+digest=$(shasum -a 256 "$work/lambda.zip" | awk '{print $1}')
+if [[ $mode == --live ]]; then
+    mkdir "$work/hydrapool" "$work/gate"
+    git -C "$pool" archive "$revision" scripts/p1 scripts/stats | tar -xf - -C "$work/hydrapool"
+    git -C "$gate" archive "$gate_revision" scripts/hydra-regtest-stack.sh integration/hydra-solo | tar -xf - -C "$work/gate"
+else
+    node driver.mjs prepare "$work" "$capture"
+fi
+(cd "$web" && bunx --no-install vite build --mode ordinary-regtest --outDir output/aws-rehearsal >"$work/build.log")
+owned=false
+live_pid=""
+cleanup() {
+    local code=$?
+    trap - EXIT
+    if [[ -n $live_pid ]] && kill -0 "$live_pid" 2>/dev/null; then
+        kill -TERM "$live_pid"
+        if ! wait "$live_pid"; then echo "Live observer stopped with failure." >&2; fi
+    fi
+    if [[ $owned == true ]]; then
+        ./teardown "$window"
+    fi
+    exit "$code"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+aws cloudformation create-stack --stack-name "$window" --template-body file://stack.yml \
+    --tags Key=Project,Value=bitaxe-staging "Key=Rehearsal,Value=$window" --capabilities CAPABILITY_IAM >"$work/create.json"
+owned=true
+aws cloudformation wait stack-create-complete --stack-name "$window"
+bucket=$(aws cloudformation describe-stacks --stack-name "$window" --query "Stacks[0].Outputs[?OutputKey=='Bucket'].OutputValue | [0]" --output text)
+[[ $bucket == "$window"-store-* ]]
+aws s3api get-public-access-block --bucket "$bucket" | jq -e '.PublicAccessBlockConfiguration | length==4 and all' >/dev/null
+aws s3api get-bucket-policy-status --bucket "$bucket" | jq -e '.PolicyStatus.IsPublic==false' >/dev/null
+aws s3api put-object --bucket "$bucket" --key "code/$digest.zip" --body "$work/lambda.zip" --if-none-match '*' >"$work/code.json"
+echo "Private origin verified. Installing the pinned collector and restricted reader."
+apply_change() {
+    local phase=$1 publication=$2
+    aws cloudformation create-change-set --stack-name "$window" --change-set-name "$phase" --change-set-type UPDATE \
+        --use-previous-template --capabilities CAPABILITY_IAM \
+        --parameters "ParameterKey=Bundle,ParameterValue=$digest" "ParameterKey=Publication,ParameterValue=$publication" >"$work/$phase.json"
+    aws cloudformation wait change-set-create-complete --stack-name "$window" --change-set-name "$phase"
+    aws cloudformation describe-change-set --stack-name "$window" --change-set-name "$phase" --query 'Changes[].ResourceChange.[Action,LogicalResourceId]' |
+        jq -e --arg phase "$phase" 'if $phase=="Install" then sort==([["Add","CollectorRole"],["Add","ReaderRole"],["Add","Collector"],["Add","Reader"]]|sort) else .==[["Modify","Boundary"]] end' >/dev/null
+    aws cloudformation execute-change-set --stack-name "$window" --change-set-name "$phase"
+    aws cloudformation wait stack-update-complete --stack-name "$window"
+}
+apply_change Install enabled
+aws cloudformation describe-stacks --stack-name "$window" --query 'Stacks[0].Outputs' >"$work/outputs.json"
+if [[ $mode == --live ]]; then
+    node driver.mjs live "$work" "$binary" &
+    live_pid=$!
+    for _ in {1..180}; do
+        if [[ -s "$work/ready.json" ]]; then break; fi
+        kill -0 "$live_pid"
+        sleep 1
+    done
+    test -s "$work/ready.json"
+else
+    node driver.mjs baseline "$work"
+fi
+test "$(curl --connect-timeout 6 --max-time 15 -sS -o /dev/null -w '%{http_code}' "https://$bucket.s3.us-east-2.amazonaws.com/published/retarget.json")" = 403
+echo "Anonymous read denied. Suspending publication only."
+apply_change Suspend disabled
+node driver.mjs refresh "$work"
+if [[ $mode == --live ]]; then
+    wait "$live_pid"
+    live_pid=""
+else
+    node driver.mjs outage "$work"
+fi
+apply_change Resume enabled
+node driver.mjs restore "$work"
+for scenario in retarget week; do
+    (cd "$web" && bun aws-rehearsal-proof.ts "$work/$scenario" "$scenario")
+done
+echo "Private delivery checks passed."

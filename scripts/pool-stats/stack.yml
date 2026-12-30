@@ -1,0 +1,134 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Temporary private ordinary solo regtest delivery rehearsal
+Parameters:
+  Bundle:
+    Type: String
+    Default: ''
+    AllowedPattern: '([0-9a-f]{64})?'
+  Publication:
+    Type: String
+    Default: enabled
+    AllowedValues: [enabled, disabled]
+Conditions:
+  Ready: !Not [!Equals [!Ref Bundle, '']]
+  Paused: !Equals [!Ref Publication, disabled]
+Resources:
+  Store:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireRehearsalFiles
+            Status: Enabled
+            ExpirationInDays: 1
+  Boundary:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Store
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt Store.Arn, !Sub '${Store.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - !If
+            - Paused
+            - Effect: Deny
+              Principal: '*'
+              Action: s3:PutObject
+              Resource: !Sub '${Store.Arn}/published/*'
+            - !Ref AWS::NoValue
+  CollectorRole:
+    Condition: Ready
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CheckpointAndPublish
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub '${Store.Arn}/state/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${Store.Arn}/published/*'
+  ReaderRole:
+    Condition: Ready
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PublishedOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${Store.Arn}/published/*'
+  Collector:
+    Condition: Ready
+    Type: AWS::Lambda::Function
+    Properties:
+      Role: !GetAtt CollectorRole.Arn
+      Runtime: nodejs24.x
+      MemorySize: 1024
+      Timeout: 120
+      Handler: handler.collect
+      Environment:
+        Variables:
+          STORE: !Ref Store
+      Code:
+        S3Bucket: !Ref Store
+        S3Key: !Sub 'code/${Bundle}.zip'
+  Reader:
+    Condition: Ready
+    Type: AWS::Lambda::Function
+    Properties:
+      Role: !GetAtt ReaderRole.Arn
+      Runtime: nodejs24.x
+      MemorySize: 256
+      Timeout: 20
+      Handler: handler.read
+      Environment:
+        Variables:
+          STORE: !Ref Store
+      Code:
+        S3Bucket: !Ref Store
+        S3Key: !Sub 'code/${Bundle}.zip'
+Outputs:
+  Bucket:
+    Value: !Ref Store
+  Collect:
+    Condition: Ready
+    Value: !Ref Collector
+  Read:
+    Condition: Ready
+    Value: !Ref Reader
