@@ -28,7 +28,7 @@ function isolated(t) {
 
 test("a private window starts, reports and stops without publishing DNS", (t) => {
     const { run, events } = isolated(t);
-    for (const args of [["start", "3"], ["status"], ["stop"]]) {
+    for (const args of [["start", "3"], ["status"], ["monitor"], ["stop"]]) {
         const result = run(args);
         assert.equal(result.status, 0, result.stderr);
         assert.doesNotMatch(result.stdout, /private-|example.invalid/);
@@ -37,7 +37,7 @@ test("a private window starts, reports and stops without publishing DNS", (t) =>
             args[0] === "stop" ? "stopped" : "main",
         );
     }
-    assert.equal((events().match(/ssm send-command/g) ?? []).length, 3);
+    assert.equal((events().match(/ssm send-command/g) ?? []).length, 4);
     assert.doesNotMatch(events(), /change-resource|terminate-instances/);
 });
 

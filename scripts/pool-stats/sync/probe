@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Only aggregate fields leave the node. Peer identities and raw Core replies stay private.
+set -euo pipefail
+umask 077
+cd /opt/bitaxe
+test "$(<chain)" = mainnet
+unit=bitaxe-private-sync
+run=/run/$unit
+state=/var/lib/bitaxe-private-core
+test -s runtime/hydrapool.mainnet.toml.disabled
+systemctl is-active --quiet "$unit.service"
+systemctl is-active --quiet "$unit-deadline.timer"
+rpc() {
+    runtime/bitcoin-31.1/bin/bitcoin-cli -datadir="$state" -conf="$run/bitcoin.conf" -rpcclienttimeout=20 "$@"
+}
+# systemctl emits the next real-time deadline in microseconds.
+deadline=$(systemctl list-timers --output=json --no-pager "$unit-deadline.timer" |
+    jq -er --arg unit "$unit-deadline.timer" 'select(length==1 and .[0].unit==$unit) | .[0].next / 1000000 | floor')
+free=$(df -BM --output=avail "$state" | tail -1 | tr -cd 0-9)
+peers=$(rpc getpeerinfo | jq -ce 'select(all(.[]; .inbound==false)) |
+    {outbound:length,preHeaders:([0,.[].presynced_headers]|max)}')
+transfer=$(rpc getnettotals | jq -ce '{receivedBytes:.totalbytesrecv,sentBytes:.totalbytessent}')
+report=$(rpc getblockchaininfo | jq -ce --argjson peers "$peers" --argjson transfer "$transfer" \
+    --argjson deadline "$deadline" --argjson free "$free" '
+    select(.chain=="main" and .pruned==true and $deadline>now and (.initialblockdownload|type)=="boolean") |
+    .initialblockdownload as $ibd |
+    {blocks,headers,progress:.verificationprogress,tipTime:.time,storedBytes:.size_on_disk,
+     observedAt:(now|floor),stopAt:$deadline,freeMiB:$free} + $peers + $transfer |
+    select(all(.[]; type=="number" and .>=0)) |
+    . + {chain:"main",initialDownload:$ibd}')
+case "${1:?status or record}" in
+status) printf '%s\n' "$report" ;;
+record)
+    stamp=$(cat "$run/observer-start")
+    [[ $stamp =~ ^[0-9]{10}$ ]]
+    file="runtime/sync-$stamp.jsonl"
+    test ! -L "$file"
+    printf '%s\n' "$report" >>"$file"
+    ;;
+*) exit 2 ;;
+esac

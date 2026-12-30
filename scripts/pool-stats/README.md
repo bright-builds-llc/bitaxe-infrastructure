@@ -51,3 +51,14 @@ The private `hour/` capture includes `observations.json` for checking the origin
 The exit trap calls `scripts/pool-stats/teardown WINDOW`. If interrupted, use the exact window name printed at startup. Confirm any active CloudFormation operation has finished. The cleanup checks the stack's name, tags, physical bucket ownership and allowed key set before removing its own objects and stack. Investigate unexpected resources before retrying. Verify the stack is gone and check that both pilot hosts remain parked.
 
 The live check covers continued local mining during the AWS publication outage. The accelerated week checks long windows without claiming seven days of uptime. The hour qualifies delivery from one local regtest source, including a quiet interval. Continuous checkpoint scaling, public edge caching and a hosted production source require separate checks. The Lambda adapter is a rehearsal tool. A live deployment still needs verified ordinary-only routing, a long-running collector, monitoring and a separate cutover decision.
+
+## Compare a private day before public cutover
+
+`node scripts/pool-stats/compare-day.mjs HOST_JSON EDGE_JSON` compares two independently recorded, owner-only JSON files. The tool has no credentials, network calls or deployment action. Its output contains only aggregate counts and elapsed times. Keep both input journals private and preserve their origin separately. Matching files alone cannot establish that the operator used the intended source.
+
+Both journals must identify `network` as `mainnet` and `mode` as `ordinary-solo`. Each side needs at least 5,761 matching observations at approximately 15-second intervals. The source clock, each wall-clock receipt series and both monotonic clocks must each cover 24 hours. If a clock is slightly short, continue recording. Never pad or rescale time.
+
+- The host journal contains `rows` with only `time`, `started`, `lastShare`, `accepted`, `best` and `difficulty`. The first three are epoch milliseconds. Counters use unsigned decimal strings. Include up to 361 preceding rows in `history` for the first rolling baselines if the collector was already running. Parallel `receipts` contain `source` (the same sample time), `at` (upload completion), `monotonic`, `published` and `sha256`.
+- The edge journal contains `receipts` with `time`, `readAt`, `monotonic`, `sha256` and the observed latest `sample` including `rate`, `trend` and `shares`. Record the first authenticated read of each distinct generation. Use milliseconds and the lowercase SHA-256 digest of the complete uncompressed publication on both sides.
+
+The comparison rejects discontinuities, expired readings, denied writes, digest mismatches and divergence from the original counters or either rolling window. A private regtest is never eligible, even if its capture lasts a day. The fixture tests exercise the comparison logic and do not count as mainnet evidence.

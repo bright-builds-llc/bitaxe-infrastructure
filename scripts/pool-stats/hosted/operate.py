@@ -10,7 +10,7 @@ import time
 
 from botocore.exceptions import ClientError
 from control import bucket, optional_input, report, s3
-from projections import observe, publication, require
+from projections import SOURCE, observe, publication, require
 
 
 capacity = None
@@ -35,7 +35,7 @@ def upload(body):
 
 
 def save(stage, rows, receipts, proof=None):
-    payload = {"stage": stage, "rows": rows, "receipts": receipts, "proof": proof, "capacity": capacity}
+    payload = {**SOURCE, "stage": stage, "rows": rows, "receipts": receipts, "proof": proof, "capacity": capacity}
     s3.put_object(Bucket=bucket, Key="proof/report.json", Body=json.dumps(payload).encode(),
                   CacheControl="no-store", ContentType="application/json")
 

@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { viewer } from "./viewer.mjs";
+import { observation } from "../stream.mjs";
 import { checkReceipt } from "../hour.mjs";
 
 const [, , work, action] = process.argv;
@@ -34,6 +35,7 @@ async function fetchPublication() {
             time: end.time,
             readAt: at,
             monotonic,
+            sample: { ...observation(end), rate: end.rate, trend: end.trend, shares: end.shares },
             sha256: createHash("sha256").update(data).digest("hex"),
         },
     };
@@ -57,7 +59,12 @@ async function observe() {
                 assert.equal(end.accepted, "0");
             }
             receipts.push(receipt);
-            save("edge-receipts.json", { receipts, hits });
+            save("edge-receipts.json", {
+                network: "regtest",
+                mode: "ordinary-solo",
+                receipts,
+                hits,
+            });
             if (receipts.length % 20 === 1 || receipts.length >= 241)
                 console.log(
                     `Edge ${receipts.length}, accepted ${end.accepted}, assigned work ${end.difficulty}, trend ${end.trend}.`,

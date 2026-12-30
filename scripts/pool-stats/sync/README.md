@@ -29,3 +29,11 @@ docker run --platform linux/amd64 --pull never --rm --network none --read-only \
 ```
 
 The container checks the offline configuration at genesis with zero peers. It does not exercise Systems Manager, systemd timers, live peer traffic or initial block download.
+
+## Progress during an approved window
+
+`node scripts/pool-stats/sync.mjs status` also reports preliminary headers, bytes transferred, bytes stored, the guest observation time and the planned stop time. The two timestamps are UTC epoch seconds. A zero block count can occur while the node is still checking headers. A block count alone is not a time estimate. Even `at-reported-tip` needs an independent tip check before qualification.
+
+For local history on the host, run `node scripts/pool-stats/sync.mjs monitor` during the window. It verifies the running inventory, existing Core service and stop timer. It installs a transient five-minute sampler plus an immediate reading. The sampler writes aggregate JSON lines under the root-only `/opt/bitaxe/runtime/sync-START.jsonl` on the existing encrypted volume. It never sends peer identities or RPC credentials to the operator. It has no authority to extend the deadline, start mining or publish a feed. The timer ends at shutdown. The file remains for review on the next authorized boot.
+
+The status command and monitor require a working Systems Manager connection. A failed probe means the readings need investigation. It is not permission to start another window.

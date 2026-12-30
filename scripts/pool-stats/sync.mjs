@@ -16,9 +16,10 @@ function duration(value) {
 
 /** Package only checked-in guest code and policy, never operator-provided shell text. */
 export function guestCommand(action, hours) {
-    check(["start", "status", "stop"].includes(action), "Unknown operation");
-    const guest = readFileSync(new URL("./sync/guest", import.meta.url), "utf8");
-    const config = readFileSync(new URL("./sync/bitcoin.conf", import.meta.url), "utf8");
+    check(["start", "status", "monitor", "stop"].includes(action), "Unknown operation");
+    const read = (name) => readFileSync(new URL("./sync/" + name, import.meta.url), "utf8");
+    const guest = read(action === "status" ? "probe" : action === "monitor" ? "monitor" : "guest");
+    const config = action === "monitor" ? read("probe") : read("bitcoin.conf");
     const args = action === "start" ? "start " + duration(hours) : action;
     return (
         "bash -c '" +
@@ -45,6 +46,34 @@ function reading(value) {
         "Invalid node report",
     );
     return { chain, blocks, headers, initialDownload, progress, tipTime, outbound, freeMiB };
+}
+
+/** Distinguish header pre-sync from a stalled block download. Never infer pool readiness. */
+export function progressReport(value) {
+    const summary = reading(value);
+    const { observedAt, stopAt, preHeaders, storedBytes, receivedBytes, sentBytes } = value;
+    check(
+        [observedAt, stopAt, preHeaders, storedBytes, receivedBytes, sentBytes].every(
+            (n) => Number.isSafeInteger(n) && n >= 0,
+        ) && stopAt > observedAt,
+        "Invalid monitor values",
+    );
+    let phase = "validating-blocks";
+    if (!summary.outbound) phase = "waiting-for-peers";
+    else if (!summary.headers) phase = preHeaders ? "header-presync" : "waiting-for-headers";
+    else if (!summary.blocks) phase = "syncing-headers";
+    else if (!summary.initialDownload && summary.blocks === summary.headers)
+        phase = Math.abs(observedAt - summary.tipTime) > 7200 ? "check-tip" : "at-reported-tip";
+    return {
+        ...summary,
+        phase,
+        observedAt,
+        stopAt,
+        preHeaders,
+        storedBytes,
+        receivedBytes,
+        sentBytes,
+    };
 }
 
 async function until(ready, attempts = 60) {
@@ -117,7 +146,7 @@ const cloud = { checkBudget, checkedHost, move, wait, runGuest };
 /** Operate only on the mainnet staging host. No mutation without an explicit action. */
 export async function sync(args, platform = cloud) {
     const [action = "plan", hours] = args;
-    check(["plan", "start", "status", "stop"].includes(action), "Unknown operation");
+    check(["plan", "start", "status", "monitor", "stop"].includes(action), "Unknown operation");
     if (action === "start") {
         check(args.length === 2, "Expected duration");
         duration(hours);
@@ -126,7 +155,8 @@ export async function sync(args, platform = cloud) {
     const required = action === "plan" || action === "start" ? "stopped" : "running";
     const { id, report } = platform.checkedHost(required);
     if (action === "plan") return { ...report, budgetAlertsVerified: true };
-    if (action === "status") return reading(await platform.runGuest(id, action));
+    if (action === "status" || action === "monitor")
+        return progressReport(await platform.runGuest(id, action));
     if (action === "stop") {
         const response = await platform.runGuest(id, action);
         check(response.stopped === true, "Private service not stopped");

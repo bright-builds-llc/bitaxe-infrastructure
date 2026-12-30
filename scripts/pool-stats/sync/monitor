@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# The timer is transient and never starts, stops or extends the node window.
+set -euo pipefail
+umask 077
+cd /opt/bitaxe
+test "$(<chain)" = mainnet
+unit=bitaxe-private-sync
+run=/run/$unit
+systemctl is-active --quiet "$unit.service"
+systemctl is-active --quiet "$unit-deadline.timer"
+test "$(stat -c '%U:%a' "$run")" = root:755
+install -m 600 /dev/stdin "$run/probe.new"
+if [[ -f $run/probe ]]; then cmp "$run/probe" "$run/probe.new"; fi
+mv "$run/probe.new" "$run/probe"
+if ! systemctl is-active --quiet "$unit-observe.timer"; then
+    if [[ ! -s $run/observer-start ]]; then date +%s >"$run/observer-start"; fi
+    bash "$run/probe" record
+    systemd-run --quiet --unit="$unit-observe" --on-active=5min --on-unit-active=5min \
+        --timer-property=AccuracySec=5s -p RuntimeMaxSec=90 -p NoNewPrivileges=yes \
+        -p ProtectHome=yes -p ProtectSystem=strict -p ReadWritePaths=/opt/bitaxe/runtime \
+        /usr/bin/bash "$run/probe" record
+fi
+systemctl is-active --quiet "$unit-observe.timer"
+bash "$run/probe" status

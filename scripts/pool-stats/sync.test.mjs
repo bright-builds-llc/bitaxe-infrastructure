@@ -17,6 +17,12 @@ function simulator() {
         tipTime: 1,
         outbound: 0,
         freeMiB: 120000,
+        observedAt: 20,
+        stopAt: 1000,
+        preHeaders: 0,
+        storedBytes: 1,
+        receivedBytes: 2,
+        sentBytes: 3,
     };
     const platform = {
         checkBudget() {
