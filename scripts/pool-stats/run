@@ -9,8 +9,8 @@ web=../../../degen-pool-web
 revision=4e83500b3183c152a36261df066cd82e71659b14
 capture="$pool/target/ordinary-regtest/collector-regtest/snapshots/ordinary.json"
 mode=${1:---replay}
-[[ $# -le 1 && ($mode == --live || $mode == --replay) ]] || exit 2
-if [[ $mode == --live ]]; then
+[[ $# -le 1 && ($mode == --live || $mode == --endurance || $mode == --replay) ]] || exit 2
+if [[ $mode != --replay ]]; then
     gate=../../../bitaxe-turnstile-system
     gate_revision=0ccc9435b5c32087cb9e8132b69393312d2a45da
     test "$(git -C "$pool" rev-parse HEAD)" = "$revision"
@@ -37,9 +37,10 @@ done
 cp stream.mjs handler.mjs "$work/bundle/"
 (cd "$work/bundle" && zip -q -X ../lambda.zip handler.mjs stream.mjs ordinary.mjs publish.mjs history.mjs)
 digest=$(shasum -a 256 "$work/lambda.zip" | awk '{print $1}')
-if [[ $mode == --live ]]; then
+if [[ $mode != --replay ]]; then
     mkdir "$work/hydrapool" "$work/gate"
     git -C "$pool" archive "$revision" scripts/p1 scripts/stats | tar -xf - -C "$work/hydrapool"
+    if [[ $mode == --endurance ]]; then cp hour-pool "$work/hydrapool/scripts/p1/"; fi
     git -C "$gate" archive "$gate_revision" scripts/hydra-regtest-stack.sh integration/hydra-solo | tar -xf - -C "$work/gate"
 else
     node driver.mjs prepare "$work" "$capture"
@@ -84,7 +85,12 @@ apply_change() {
 }
 apply_change Install enabled
 aws cloudformation describe-stacks --stack-name "$window" --query 'Stacks[0].Outputs' >"$work/outputs.json"
-if [[ $mode == --live ]]; then
+if [[ $mode == --endurance ]]; then
+    node driver.mjs hour "$work" "$binary" &
+    live_pid=$!
+    wait "$live_pid"
+    live_pid=""
+elif [[ $mode == --live ]]; then
     node driver.mjs live "$work" "$binary" &
     live_pid=$!
     for _ in {1..180}; do
@@ -97,6 +103,11 @@ else
     node driver.mjs baseline "$work"
 fi
 test "$(curl --connect-timeout 6 --max-time 15 -sS -o /dev/null -w '%{http_code}' "https://$bucket.s3.us-east-2.amazonaws.com/published/retarget.json")" = 403
+if [[ $mode == --endurance ]]; then
+    (cd "$web" && bun aws-rehearsal-proof.ts "$work/hour" hour)
+    echo "Private hour and anonymous read checks passed."
+    exit 0
+fi
 echo "Anonymous read denied. Suspending publication only."
 apply_change Suspend disabled
 node driver.mjs refresh "$work"

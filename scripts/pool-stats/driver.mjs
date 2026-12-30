@@ -89,7 +89,10 @@ function retrieve(stream) {
     return bundle;
 }
 
-if (phase === "live") {
+if (phase === "hour") {
+    const { runHour } = await import("./hour.mjs");
+    await runHour({ root, invoke, save, binary: capture });
+} else if (phase === "live") {
     const { runLive } = await import("./live.mjs");
     await runLive({ root, invoke, save, binary: capture });
 } else if (phase === "prepare") {

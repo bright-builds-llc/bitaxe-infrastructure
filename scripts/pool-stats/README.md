@@ -1,6 +1,6 @@
 # Private ordinary-pool delivery rehearsal
 
-This bounded AWS rehearsal accepts a saved ordinary regtest session or live aggregate counters from a disposable local regtest. Both modes also exercise a separate accelerated seven-day fixture. No Lambda function has a URL or scheduled trigger. The operator invokes both functions with IAM credentials. No DNS, public CloudFront distribution, live mining host or production bucket is changed.
+This bounded AWS rehearsal accepts a saved ordinary regtest session or live aggregate counters from a disposable local regtest. The replay and live outage modes also exercise a separate accelerated seven-day fixture. Endurance mode measures a continuous hour with publication enabled. No Lambda function has a URL or scheduled trigger. The operator invokes both functions with IAM credentials. No DNS, public CloudFront distribution, live mining host or production bucket is changed.
 
 ## Inputs and isolation
 
@@ -10,7 +10,7 @@ The private package contains the collector's pinned `history.mjs`, `ordinary.mjs
 
 ## Run and verify
 
-Run offline checks from the infrastructure root with `node --test scripts/pool-stats/*.test.mjs` and `shellcheck scripts/pool-stats/{run,teardown}`. Review the infrastructure, browser verification code and pinned input before starting. Run `scripts/pool-stats/run` for a temporary, billable rehearsal. It checks for the existing regtest environment, creates a uniquely tagged stack and records private control files under the ignored `.codex/tasks/` directory. Do not commit or share that directory.
+Run offline checks from the infrastructure root with `node --test scripts/pool-stats/*.test.mjs` and `shellcheck scripts/pool-stats/{run,teardown,hour-pool}`. Review the infrastructure, browser verification code and pinned input before starting. Run `scripts/pool-stats/run` for a temporary, billable rehearsal. It checks for the existing regtest environment, creates a uniquely tagged stack and records private control files under the ignored `.codex/tasks/` directory. Do not commit or share that directory.
 
 ### Live input
 
@@ -18,7 +18,15 @@ Use `scripts/pool-stats/run --live` for a new CPU run. Verify the matching Hydra
 
 A local bridge checks the effective profile and network, removes identifiers, and sends one AWS invocation per new 15-second reading. The first zero baseline must be readable before the policy change. Both new shares must arrive while writes to the published prefix are denied. A new source process, a missed interval over 35 seconds or incorrect credit fails the rehearsal. The reader must retain the last complete publication through the outage. After each policy change, the runner updates the temporary collector description and waits for the new configuration. It counts only actual publication denials. A policy change alone did not immediately stop writes by the running function in the first live test.
 
-### Acceptance checks
+### Continuous delivery
+
+Use `scripts/pool-stats/run --endurance` with the same pinned inputs as `--live` and a web checkout supporting the `hour` proof. Keep the machine awake and connected for the hour plus setup and teardown. This mode uses a fresh private stack. It skips the outage and fixture phases. The same one-session worker mines two blocks. Core, Hydrapool and the reference SQLite collector keep running during the subsequent idle period.
+
+The timer starts at the first verified readback. Source time, wall time between reads and a monotonic timer must each span at least an hour across at least 241 readings. Source intervals must be 10–20 seconds around the nominal 15 seconds. The runner rejects a readback older than 35 seconds or a gap above 35 seconds. Each live publication must match the five independently generated local JSON files byte for byte. A failed invocation ends the attempt. Start a new window for a retry.
+
+The private `hour/` capture includes `observations.json` for checking the original rolling baselines even after they leave the 241-sample export. The browser proof recalculates both windows and every history bin. Only the five dashboard files are served. To inspect the saved hour, run `bun aws-rehearsal-view.ts DIRECTORY hour` from the web checkout with the absolute path of the private `hour/` directory.
+
+### Outage acceptance checks
 
 1. The collector loads the SQLite state into a fresh temporary directory per invocation. It checkpoints the closed database to private S3 before publishing. Only a new or matching checkpoint may be written. Keep invocations serial for each stream.
 1. It commits all five projections as one generation in a single S3 object. The reader has access only to published generations. Check that it cannot read the existing checkpoint or write a test publication. An anonymous request for the published object must also fail.
@@ -30,4 +38,4 @@ A local bridge checks the effective profile and network, removes identifiers, an
 
 The exit trap calls `scripts/pool-stats/teardown WINDOW`. If interrupted, use the exact window name printed at startup. Confirm any active CloudFormation operation has finished. The cleanup checks the stack's name, tags, physical bucket ownership and allowed key set before removing its own objects and stack. Investigate unexpected resources before retrying. Verify the stack is gone and check that both pilot hosts remain parked.
 
-The live check covers continued local mining during the AWS publication outage. The accelerated week checks long windows without claiming seven days of uptime. Neither mode qualifies an uninterrupted live hour, continuous checkpoint scaling, public edge caching or a production source. The Lambda adapter is a rehearsal tool. A live deployment still needs verified ordinary-only routing, a long-running collector, monitoring and a separate cutover decision.
+The live check covers continued local mining during the AWS publication outage. The accelerated week checks long windows without claiming seven days of uptime. The hour qualifies delivery from one local regtest source, including a quiet interval. Continuous checkpoint scaling, public edge caching and a hosted production source require separate checks. The Lambda adapter is a rehearsal tool. A live deployment still needs verified ordinary-only routing, a long-running collector, monitoring and a separate cutover decision.

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Installed next to the archived P1 script. Keep its original EXIT trap and
+# isolated processes alive after the one-session retarget proof finishes.
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/regtest.sh" retarget
+: "${bitcoin_pid:?}" "${hydra_pid:?}" "${collector_pid:?}" "${fork_root:?}"
+for _ in {1..4200}; do
+    kill -0 "$bitcoin_pid" "$hydra_pid" "$collector_pid"
+    if [[ -f "$fork_root/finish-hour" ]]; then
+        test "$(bitcoin_rpc getblockcount)" = 134
+        exit 0
+    fi
+    sleep 1
+done
+exit 1
