@@ -1,0 +1,113 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Temporary signed-cookie dashboard and private S3 statistics
+Parameters:
+  Bucket:
+    Type: String
+    AllowedPattern: 'ordinary-test-[0-9a-f]{16}-store-[a-z0-9]+'
+  ViewerKey:
+    Type: String
+Resources:
+  Viewer:
+    Type: AWS::CloudFront::PublicKey
+    Properties:
+      PublicKeyConfig:
+        CallerReference: !Ref AWS::StackName
+        Name: !Ref AWS::StackName
+        EncodedKey: !Ref ViewerKey
+  Trusted:
+    Type: AWS::CloudFront::KeyGroup
+    Properties:
+      KeyGroupConfig:
+        Name: !Ref AWS::StackName
+        Items: [!Ref Viewer]
+  Access:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Ref AWS::StackName
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+  Fresh:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Ref AWS::StackName
+        DefaultTTL: 0
+        MinTTL: 0
+        MaxTTL: 5
+        ParametersInCacheKeyAndForwardedToOrigin:
+          CookiesConfig: {CookieBehavior: none}
+          HeadersConfig: {HeaderBehavior: none}
+          QueryStringsConfig: {QueryStringBehavior: none}
+          EnableAcceptEncodingGzip: true
+          EnableAcceptEncodingBrotli: true
+  Headers:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Ref AWS::StackName
+        CustomHeadersConfig:
+          Items:
+            - {Header: X-Stats-Source, Override: true, Value: live}
+            - {Header: Cache-Control, Override: true, Value: 'private, no-store'}
+        SecurityHeadersConfig:
+          ContentTypeOptions: {Override: true}
+          ReferrerPolicy: {Override: true, ReferrerPolicy: no-referrer}
+          FrameOptions: {Override: true, FrameOption: DENY}
+  Delivery:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Ref AWS::StackName
+        PriceClass: PriceClass_100
+        DefaultRootObject: index.html
+        HttpVersion: http2
+        Origins:
+          - Id: closed
+            DomainName: !Sub '${Bucket}.s3.${AWS::Region}.amazonaws.com'
+            OriginAccessControlId: !Ref Access
+            S3OriginConfig: {OriginAccessIdentity: ''}
+        DefaultCacheBehavior:
+          TargetOriginId: closed
+          ViewerProtocolPolicy: https-only
+          AllowedMethods: [GET, HEAD]
+          TrustedKeyGroups: [!Ref Trusted]
+          CachePolicyId: !Ref Fresh
+          ResponseHeadersPolicyId: !Ref Headers
+          Compress: true
+        CustomErrorResponses:
+          - {ErrorCode: 403, ErrorCachingMinTTL: 0}
+          - {ErrorCode: 404, ErrorCachingMinTTL: 0}
+  Boundary:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!Sub 'arn:aws:s3:::${Bucket}', !Sub 'arn:aws:s3:::${Bucket}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Effect: Allow
+            Principal: {Service: cloudfront.amazonaws.com}
+            Action: s3:GetObject
+            Resource:
+              - !Sub 'arn:aws:s3:::${Bucket}/index.html'
+              - !Sub 'arn:aws:s3:::${Bucket}/assets/*'
+              - !Sub 'arn:aws:s3:::${Bucket}/stats/pool.json'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${Delivery}'
+Outputs:
+  Domain:
+    Value: !GetAtt Delivery.DomainName
+  Viewer:
+    Value: !Ref Viewer
+  Distribution:
+    Value: !Ref Delivery

@@ -2,6 +2,18 @@
 
 This bounded AWS rehearsal accepts a saved ordinary regtest session or live aggregate counters from a disposable local regtest. The replay and live outage modes also exercise a separate accelerated seven-day fixture. Endurance mode measures a continuous hour with publication enabled. No Lambda function has a URL or scheduled trigger. The operator invokes both functions with IAM credentials. No DNS, public CloudFront distribution, live mining host or production bucket is changed.
 
+For the full Linux host, persistent collector and signed CloudFront exercise, follow the [private hosted regtest](hosted/README.md). It has a separate lifecycle and needs no running pilot instance.
+
+## Read-only mainnet preflight
+
+Run `node scripts/pool-stats/parked.mjs` from the infrastructure root before planning a private mainnet sync. It checks the existing Ohio staging budget alerts and compares the mainnet stack resources with EC2, EBS, IAM and the public staging zone. The command accepts no target overrides. It reads cloud inventory without starting a host, sending an SSM command, or changing DNS. It prints a redacted result and exits nonzero on drift or missing evidence. The check is for the existing parked stack with its 200 GiB encrypted gp3 root. The disk is deleted on termination. Stop the instance to retain it.
+
+A passing result describes the parked host only. It cannot establish free disk space, Bitcoin Core synchronization, pool configuration or payout readiness. The tagged budget sends alerts and does not stop spending. The normal `scripts/staging/power start` path **publishes DNS**. Keep that path out of a private node sync. Leave the disabled mainnet templates in place until there is a separate operating decision. A node sync does not authorize activating Hydrapool, admitting miners or publishing statistics.
+
+## Node-only sync window
+
+The optional operator command `node scripts/pool-stats/sync.mjs` defaults to a read-only plan. The [private sync procedure](sync/README.md) covers the separate, billable window. Leave the host parked until that window is authorized.
+
 ## Inputs and isolation
 
 Use the Ohio staging account with its existing tagged project budget. The runner uses Bash, AWS CLI v2, Git, jq, OpenSSL, zip, Node 24, Bun and Chrome. Check out the sibling P1 Hydrapool branch and the Degen Pool web client. Follow the retarget instructions in the pool checkout. For replay use a capture less than six days old containing a zero baseline and two accepted intervals with assigned work 2 then 1. The rehearsal rejects a disconnected capture before provisioning. Live mode starts with a new isolated source. It needs the five-file browser proof in the web checkout.

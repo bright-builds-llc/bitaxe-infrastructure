@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2154
+# The launcher supplies the disposable bucket and build digest on the next line.
+set -euo pipefail
+umask 077
+shutdown -h +210
+exec >/var/log/ordinary-build.log 2>&1
+install -d -m 700 /var/lib/ordinary
+cd /var/lib/ordinary
+export DEBIAN_FRONTEND=noninteractive AWS_DEFAULT_REGION=us-east-2
+apt-get -o Acquire::Retries=4 update
+apt-get -o Acquire::Retries=4 install -y --no-install-recommends python3-boto3 ca-certificates curl
+python3 - "$BUCKET" "$DIGEST" <<'PY'
+import boto3, hashlib, sys
+from pathlib import Path
+s3 = boto3.client("s3")
+data = s3.get_object(Bucket=sys.argv[1], Key="input/build.tgz")["Body"].read()
+if hashlib.sha256(data).hexdigest() != sys.argv[2]:
+    raise SystemExit("Invalid source archive")
+Path("build.tgz").write_bytes(data)
+PY
+tar xzf build.tgz
+python3 control.py

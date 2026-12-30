@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Only terminate a matching disposable instance and the resources of its two stacks.
+set -euo pipefail
+# shellcheck source=context
+source "$(dirname "$0")/context" "${1:?private work directory required}"
+role=$(aws cloudformation describe-stack-resource --stack-name "$name" --logical-resource-id Writer --query StackResourceDetail.PhysicalResourceId --output text)
+[[ $role == "$name-Writer-"* ]]
+for policy in PauseRegtestPublication TemporaryHostDiagnosis; do
+    present=$(aws iam list-role-policies --role-name "$role" --query "contains(PolicyNames, '$policy')" --output text)
+    if [[ $present == True ]]; then
+        aws iam delete-role-policy --role-name "$role" --policy-name "$policy"
+    fi
+done
+aws ec2 describe-instances --filters "Name=tag:Rehearsal,Values=$name" Name=tag:Project,Values=bitaxe-staging \
+    Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down >"$work/remaining.json"
+if jq -e '.Reservations|length>0' "$work/remaining.json" >/dev/null; then
+    instance=$(jq -er --arg group "$(output Group)" '[.Reservations[].Instances[]]|select(length==1 and .[0].SecurityGroups[0].GroupId==$group)|.[0].InstanceId' "$work/remaining.json")
+    aws ec2 terminate-instances --instance-ids "$instance" >"$work/terminate.json"
+    aws ec2 wait instance-terminated --instance-ids "$instance"
+fi
+if [[ -s "$work/edge-create.json" ]]; then
+    edge=$(jq -er '.StackId' "$work/edge-create.json")
+    aws cloudformation describe-stacks --stack-name "$edge" >"$work/edge-clean.json"
+    jq -e --arg name "$name" '.Stacks[0] | .StackName==($name+"-edge") and any(.Tags[]; .Key=="Rehearsal" and .Value==$name)' "$work/edge-clean.json" >/dev/null
+    if [[ $(jq -r '.Stacks[0].StackStatus' "$work/edge-clean.json") != DELETE_COMPLETE ]]; then
+        aws cloudformation delete-stack --stack-name "$edge"
+        aws cloudformation wait stack-delete-complete --stack-name "$edge"
+    fi
+fi
+aws s3api list-objects-v2 --bucket "$bucket" |
+    jq -e 'all(.Contents[]?; .Key|test("^(input/(build.tgz|operate.tgz|command)|proof/(status|report).json|stats/pool.json|index.html|assets/[-A-Za-z0-9_]+[.](css|js))$"))' >/dev/null
+aws s3 rm "s3://$bucket/" --recursive --only-show-errors
+aws cloudformation delete-stack --stack-name "$name"
+aws cloudformation wait stack-delete-complete --stack-name "$name"
+if [[ -f "$work/viewer.pem" ]]; then rm "$work/viewer.pem"; fi
+echo "Temporary hosted window deleted."

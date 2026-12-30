@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# The archived harness verifies the pinned digest again before extracting.
+set -euo pipefail
+if [[ ${!#} == https://bitcoincore.org/bin/bitcoin-core-31.1/bitcoin-31.1-x86_64-linux-gnu.tar.gz ]]; then
+    [[ $5 == --output && $6 == /tmp/*/bitcoin.tar.gz ]]
+    cp /opt/core.tar.gz "$6"
+    exit
+fi
+exec /usr/bin/curl "$@"

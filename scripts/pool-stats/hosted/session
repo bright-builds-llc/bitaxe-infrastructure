@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/regtest.sh" retarget
+: "${bitcoin_pid:?}" "${hydra_pid:?}" "${collector_pid:?}" "${fork_root:?}" "${P1_STATS_DIR:?}"
+for _ in {1..4400}; do
+    kill -0 "$bitcoin_pid" "$hydra_pid" "$collector_pid"
+    if [[ -f restart && ! -f restarted ]]; then
+        kill -TERM "$collector_pid"
+        wait "$collector_pid"
+        node "$fork_root/scripts/stats/ordinary-collector.mjs" regtest "$P1_STATS_DIR" >&2 &
+        collector_pid=$!
+        touch restarted
+    fi
+    if [[ -f finish ]]; then
+        test "$(bitcoin_rpc getblockcount)" = 134
+        exit 0
+    fi
+    sleep 1
+done
+exit 1

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Source from a hosted rehearsal command with the absolute work directory.
+set -euo pipefail
+umask 077
+export AWS_REGION=us-east-2 AWS_DEFAULT_REGION=us-east-2 AWS_PAGER=''
+cd "$(dirname "${BASH_SOURCE[0]}")"
+work=$(cd "$1" && pwd -P)
+name=$(basename "$work")
+[[ $name =~ ^ordinary-test-[0-9a-f]{16}$ && $work == "$(cd ../../../.codex/tasks && pwd -P)/$name" ]]
+aws cloudformation describe-stacks --stack-name "$name" >"$work/stack.json"
+jq -e --arg name "$name" '.Stacks[0] | .StackName==$name and any(.Tags[]; .Key=="Rehearsal" and .Value==$name) and any(.Tags[]; .Key=="Project" and .Value=="bitaxe-staging")' "$work/stack.json" >/dev/null
+output() {
+    jq -er --arg key "$1" '.Stacks[0].Outputs[]|select(.OutputKey==$key)|.OutputValue' "$work/stack.json"
+}
+bucket=$(output Bucket)
+[[ $bucket == "$name-store-"* ]]
+test "$(aws cloudformation describe-stack-resource --stack-name "$name" --logical-resource-id Store --query StackResourceDetail.PhysicalResourceId --output text)" = "$bucket"

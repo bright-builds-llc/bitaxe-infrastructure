@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Sent to a single private, identity-checked host. No keys or credentials in SSM.
+set -euo pipefail
+umask 077
+cd /opt/bitaxe
+test "$(<chain)" = mainnet
+test -s runtime/bitcoin.mainnet.conf.disabled
+test -s runtime/hydrapool.mainnet.toml.disabled
+test ! -e /run/bitaxe-m4
+unit=bitaxe-private-sync
+account=bitaxe-sync
+state=/var/lib/bitaxe-private-core
+run=/run/bitaxe-private-sync
+bin=/opt/bitaxe/runtime/bitcoin-31.1/bin
+exec 9>runtime/bitcoin.lock
+flock -n 9
+
+rpc() {
+    "$bin/bitcoin-cli" -datadir="$state" -conf="$run/bitcoin.conf" -rpcwait -rpcwaittimeout=90 -rpcclienttimeout=30 "$@"
+}
+
+report() {
+    systemctl is-active --quiet "$unit.service"
+    systemctl is-active --quiet "$unit-deadline.timer"
+    local chain_info peers free
+    chain_info=$(rpc getblockchaininfo)
+    peers=$(rpc getnetworkinfo)
+    free=$(df -BM --output=avail "$state" | tail -1 | tr -cd 0-9)
+    jq -cen --argjson info "$chain_info" --argjson peers "$peers" --argjson free "$free" '
+      select($info.chain=="main" and $info.pruned and $peers.networkactive and $peers.connections_in==0) |
+      {chain:$info.chain,blocks:$info.blocks,headers:$info.headers,initialDownload:$info.initialblockdownload,
+       progress:$info.verificationprogress,tipTime:$info.time,outbound:$peers.connections_out,freeMiB:$free}'
+}
+
+verify_binaries() {
+    printf '%s  %s\n' \
+        986e63b3c8770f08d0059820ad3dd085d1ab9e1bea23946c243f858a06888a08 "$bin/bitcoind" \
+        4e3a0fde23ec768a61cdd193602be937b29b6e8f21bcb614af87a2786bf86034 "$bin/bitcoin-cli" |
+        sha256sum --check --status
+}
+
+start_sync() {
+    local hours=$1 sockets free used
+    [[ $hours =~ ^([1-9]|[1-6][0-9]|7[0-2])$ ]]
+    test ! -e "$run"
+    sockets=$(ss -ltnH '( sport = :8332 or sport = :8333 or sport = :3336 or sport = :3337 or sport = :28332 )')
+    test -z "$sockets"
+    if ! id "$account" >/dev/null 2>&1; then
+        useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$account"
+    fi
+    if [[ ! -e $state ]]; then install -d -m 700 -o "$account" -g "$account" "$state"; fi
+    [[ ! -L $state && -d $state && $(stat -c '%U:%a' "$state") == "$account:700" ]]
+    free=$(df -BM --output=avail "$state" | tail -1 | tr -cd 0-9)
+    used=$(du -sm "$state" | cut -f1)
+    # Allow an existing pruned chain to resume. Keep working room on the root disk.
+    ((free >= 16384 && free + used >= 50000 + 16384))
+    install -d -m 755 "$run"
+    install -m 755 "$bin/bitcoind" "$run/bitcoind"
+    # The operator supplies the checked-in, non-secret configuration on stdin.
+    install -m 644 /dev/stdin "$run/bitcoin.conf"
+    systemd-run --quiet --unit="$unit-deadline" --on-active="${hours}h" --timer-property=AccuracySec=1s /usr/bin/systemctl poweroff
+    systemctl is-active --quiet "$unit-deadline.timer"
+    systemd-run --quiet --collect --unit="$unit" --service-type=exec --uid="$account" --gid="$account" \
+        -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectHome=yes -p ProtectSystem=strict \
+        -p "ReadWritePaths=$state" -p UMask=0077 -p TimeoutStopSec=300 \
+        "$run/bitcoind" -datadir="$state" -conf="$run/bitcoin.conf" -nosettings -printtoconsole=0
+    rpc getblockchaininfo | jq -e '.chain=="main" and .pruned==true' >/dev/null
+    rpc getnetworkinfo | jq -e '.networkactive==false and .connections==0' >/dev/null
+    rpc getindexinfo | jq -e 'has("txindex") | not' >/dev/null
+    rpc setnetworkactive true | jq -e '.==true' >/dev/null
+    report
+}
+
+verify_binaries
+case "${1:?start, status or stop}" in
+start) start_sync "${2:?hours}" ;;
+status) report ;;
+stop)
+    test -f "$run/bitcoin.conf"
+    systemctl stop "$unit.service"
+    echo '{"stopped":true}'
+    ;;
+*) exit 2 ;;
+esac

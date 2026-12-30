@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Restrict the Linux platform adapter to the isolated P1 fixture.
+set -euo pipefail
+[[ $# == 7 && $4 == "$PWD/scripts/p1/regtest-worker.c" && $7 == -lcrypto ]]
+exec /usr/bin/cc -include "$PWD/bin/linux-digest.h" "${@:1:6}" -lnettle

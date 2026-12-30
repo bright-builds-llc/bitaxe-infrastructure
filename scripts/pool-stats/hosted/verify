@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Run outage first, then hour. Preserve the two operator reports separately.
+set -euo pipefail
+# shellcheck source=context
+source "$(dirname "$0")/context" "${1:?private work directory required}"
+web=../../../../degen-pool-web
+browser() {
+    node viewer.mjs "$work" browser | (cd "$web" && bun edge-proof.ts "$@")
+}
+wait_for() {
+    local end=$((SECONDS + $1)) predicate=$2
+    until ((SECONDS > end)); do
+        aws s3api get-object --bucket "$bucket" --key proof/status.json "$work/progress.json" >/dev/null
+        jq -e '.stage!="failed"' "$work/progress.json" >/dev/null
+        if jq -e "$predicate" "$work/progress.json" >/dev/null; then return; fi
+        sleep 4
+    done
+    echo "Timed out waiting for the hosted phase." >&2
+    return 1
+}
+read_report() {
+    aws s3api get-object --bucket "$bucket" --key proof/report.json "$work/$1.json" >/dev/null
+    jq -e --arg stage "$1" '.stage==$stage and .proof.network=="regtest"' "$work/$1.json" >/dev/null
+}
+outage() {
+    if [[ $1 == outage ]]; then ./start-sessions "$work"; fi
+    wait_for 480 '.stage=="outage" and .published'
+    node viewer.mjs "$work" probe
+    browser
+    ./boundary "$work" suspend
+    wait_for 150 '.stage=="outage" and .denied>0 and .accepted=="0"'
+    node observe.mjs "$work" prior
+    echo "Suspension verified. Waiting for a stale generation."
+    sleep 65
+    browser --delayed
+    wait_for 1840 '.stage=="outage" and .accepted=="2" and .restartedAt and .count>.restartedAt and (.published|not)'
+    cp "$work/progress.json" "$work/restarted.json"
+    node observe.mjs "$work" during
+    ./boundary "$work" resume
+    wait_for 125 '.stage=="outage-complete"'
+    read_report outage
+    node observe.mjs "$work" recovered
+    node confirm.mjs "$work" outage
+    browser
+}
+hour() {
+    wait_for 10 '.stage=="outage-complete"'
+    test -f "$work/recovered.json"
+    printf hour >"$work/command"
+    aws s3api put-object --bucket "$bucket" --key input/command --body "$work/command" --if-none-match '*' >/dev/null
+    node observe.mjs "$work" hour
+    browser
+    wait_for 60 '.stage=="hour-complete"'
+    read_report hour
+    node confirm.mjs "$work" hour
+    (cd "$web" && bunx --no-install vite build --mode ordinary-regtest --outDir output/aws-rehearsal >"$work/archive.log" &&
+        bun aws-rehearsal-proof.ts "$work/hour-capture" hour)
+}
+case "${2:?outage or hour}" in
+outage | follow) outage "$2" ;;
+hour) hour ;;
+*) exit 2 ;;
+esac

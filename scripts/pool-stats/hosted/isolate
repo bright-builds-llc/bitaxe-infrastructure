@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Only the independent publisher outside this network namespace has S3 access.
+set -euo pipefail
+ip link set lo up
+# sysfs can reflect the parent mount namespace. Netlink observes this process.
+ip -j link show | jq -e 'map(.ifname)==["lo"]' >/dev/null
+ip -j route show | jq -e 'length==0' >/dev/null
+ip -j -6 route show default | jq -e 'length==0' >/dev/null
+cd "$1"
+exec runuser -u pool -- env -i HOME=/opt/pool PATH="$1/bin:/usr/local/bin:/usr/bin:/bin" \
+    GATE_ROOT="$1/gate" HYDRAPOOL_BINARY=/opt/pool/build/target/debug/hydrapool bash scripts/p1/session

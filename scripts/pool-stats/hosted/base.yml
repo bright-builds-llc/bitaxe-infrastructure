@@ -1,0 +1,71 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Isolated temporary ordinary regtest host prerequisites
+Parameters:
+  Network:
+    Type: AWS::EC2::VPC::Id
+Resources:
+  Store:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: Expire
+            Status: Enabled
+            ExpirationInDays: 1
+  Closed:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: No inbound traffic. Build downloads and S3 only.
+      VpcId: !Ref Network
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+  Writer:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RegtestOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${Store.Arn}/input/build.tgz'
+                  - !Sub '${Store.Arn}/input/operate.tgz'
+                  - !Sub '${Store.Arn}/input/command'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${Store.Arn}/stats/pool.json'
+                  - !Sub '${Store.Arn}/proof/status.json'
+                  - !Sub '${Store.Arn}/proof/report.json'
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref Writer]
+Outputs:
+  Bucket:
+    Value: !Ref Store
+  Profile:
+    Value: !Ref Profile
+  Group:
+    Value: !GetAtt Closed.GroupId

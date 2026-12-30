@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Exercise only the publication key. Preserve every other origin policy statement.
+set -euo pipefail
+# shellcheck source=context
+source "$(dirname "$0")/context" "${1:?private work directory required}"
+aws s3api get-bucket-policy --bucket "$bucket" --query Policy --output text >"$work/current-policy.json"
+case "${2:?suspend or resume}" in
+suspend)
+    jq -e 'all(.Statement[]; .Sid!="PauseRegtestPublication")' "$work/current-policy.json" >/dev/null
+    cp "$work/current-policy.json" "$work/base-policy.json"
+    jq --arg target "arn:aws:s3:::$bucket/stats/pool.json" '.Statement+=[{Sid:"PauseRegtestPublication", Effect:"Deny",Principal:"*",Action:"s3:PutObject",Resource:$target}]' "$work/base-policy.json" >"$work/paused-policy.json"
+    policy=paused
+    ;;
+resume)
+    jq -e --slurpfile original "$work/base-policy.json" '(.Statement|map(select(.Sid=="PauseRegtestPublication"))|length)==1 and (del(.Statement[]|select(.Sid=="PauseRegtestPublication"))==$original[0])' "$work/current-policy.json" >/dev/null
+    policy=base
+    ;;
+*) exit 2 ;;
+esac
+aws s3api put-bucket-policy --bucket "$bucket" --policy "file://$work/$policy-policy.json"

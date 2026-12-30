@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=context
+source "$(dirname "$0")/context" "${1:?private work directory required}"
+test ! -e "$work/viewer.pem"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/viewer.pem" 2>"$work/key.log"
+openssl pkey -in "$work/viewer.pem" -pubout -out "$work/viewer.pub"
+jq -n --rawfile key "$work/viewer.pub" --arg bucket "$bucket" \
+    '[{ParameterKey:"ViewerKey", ParameterValue:$key},{ParameterKey:"Bucket", ParameterValue:$bucket}]' >"$work/params.json"
+edge=$name-edge
+aws cloudformation create-stack --stack-name "$edge" --template-body file://edge.yml \
+    --parameters "file://$work/params.json" --tags Key=Project,Value=bitaxe-staging "Key=Rehearsal,Value=$name" >"$work/edge-create.json"
+aws cloudformation wait stack-create-complete --stack-name "$edge"
+aws cloudformation describe-stacks --stack-name "$edge" --query 'Stacks[0].Outputs' >"$work/edge.json"
+aws s3api get-bucket-policy-status --bucket "$bucket" | jq -e '.PolicyStatus.IsPublic==false' >/dev/null
+echo "Signed viewer distribution deployed."

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=context
+source "$(dirname "$0")/context" "${1:?private work directory required}"
+aws s3api get-object --bucket "$bucket" --key proof/status.json "$work/ready.json" >/dev/null
+jq -e '.stage=="ready" and (.binarySha256|test("^[0-9a-f]{64}$"))' "$work/ready.json" >/dev/null
+node viewer.mjs "$work" site
+mkdir "$work/gate"
+git -C ../../../../bitaxe-turnstile-system archive 0ccc9435b5c32087cb9e8132b69393312d2a45da scripts/hydra-regtest-stack.sh integration/hydra-solo | tar -xf - -C "$work/gate"
+COPYFILE_DISABLE=1 tar -czf "$work/operate.tgz" capacity.mjs operate.py projections.py session isolate local-core check-digest.c linux-digest.h fixture-cc -C "$work" gate
+aws s3api put-object --bucket "$bucket" --key input/operate.tgz --body "$work/operate.tgz" --if-none-match '*' >"$work/operate.json"
+echo "Started isolated regtest."

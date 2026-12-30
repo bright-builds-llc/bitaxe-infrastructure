@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Create one isolated, deadline-limited regtest host. No SSH or inbound routes.
+set -euo pipefail
+umask 077
+export AWS_REGION=us-east-2 AWS_DEFAULT_REGION=us-east-2 AWS_PAGER=''
+here=$(cd "$(dirname "$0")" && pwd -P)
+cd "$here"
+../../staging/budget check
+aws cloudformation describe-stacks --stack-name bitaxe-staging-regtest |
+    jq -e '.Stacks[0] | any(.Tags[]; .Key=="Project" and .Value=="bitaxe-staging") and any(.Parameters[]; .ParameterKey=="Chain" and .ParameterValue=="regtest")' >/dev/null
+name=ordinary-test-$(openssl rand -hex 8)
+mkdir -p ../../../.codex/tasks
+work="$(cd ../../../.codex/tasks && pwd -P)/$name"
+mkdir "$work"
+echo "Window $name"
+exec >>"$work/launch.log" 2>&1
+vpc=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
+subnet=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" Name=default-for-az,Values=true Name=map-public-ip-on-launch,Values=true --query 'Subnets[0].SubnetId' --output text)
+ami=$(aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --query Parameter.Value --output text)
+test "$(aws ec2 describe-images --image-ids "$ami" --owners 099720109477 --query 'Images[0].Architecture' --output text)" = x86_64
+[[ $vpc == vpc-* && $subnet == subnet-* ]]
+mkdir "$work/build-src"
+git -C ../../../../hydrapool-p1-port archive 4e83500b3183c152a36261df066cd82e71659b14 | tar xf - -C "$work/build-src"
+cp control.py build "$work/"
+COPYFILE_DISABLE=1 tar czf "$work/build.tgz" -C "$work" build control.py build-src
+digest=$(shasum -a 256 "$work/build.tgz" | cut -d' ' -f1)
+aws cloudformation create-stack --stack-name "$name" --capabilities CAPABILITY_IAM --template-body file://base.yml \
+    --parameters "ParameterKey=Network,ParameterValue=$vpc" --tags Key=Project,Value=bitaxe-staging "Key=Rehearsal,Value=$name"
+aws cloudformation wait stack-create-complete --stack-name "$name"
+# shellcheck source=context
+source "$here/context" "$work"
+aws s3api get-public-access-block --bucket "$bucket" | jq -e '.PublicAccessBlockConfiguration|length==4 and all'
+aws ec2 describe-security-groups --group-ids "$(output Group)" | jq -e '.SecurityGroups[0].IpPermissions==[]'
+aws s3api put-object --bucket "$bucket" --key input/build.tgz --body "$work/build.tgz" --if-none-match '*'
+sed "1a\\
+export BUCKET=$bucket DIGEST=$digest
+" bootstrap >"$work/start"
+bash -n "$work/start"
+tags="[{Key=Project,Value=bitaxe-staging},{Key=Rehearsal,Value=$name}]"
+aws ec2 run-instances --image-id "$ami" --instance-type c7i.2xlarge --count 1 --client-token "$name" \
+    --iam-instance-profile "Name=$(output Profile)" --security-group-ids "$(output Group)" --subnet-id "$subnet" \
+    --metadata-options HttpTokens=required,HttpPutResponseHopLimit=1 --instance-initiated-shutdown-behavior terminate \
+    --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeType=gp3,VolumeSize=50,DeleteOnTermination=true,Encrypted=true}' \
+    --tag-specifications "ResourceType=instance,Tags=$tags" "ResourceType=volume,Tags=$tags" \
+    --user-data "file://$work/start" >"$work/instance.json"
+jq -e '.Instances|length==1' "$work/instance.json"

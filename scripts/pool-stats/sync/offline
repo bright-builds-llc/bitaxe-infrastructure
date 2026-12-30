@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Run only in a networkless, disposable Linux container. The production
+# setnetworkactive command is intentionally absent from this smoke test.
+set -euo pipefail
+umask 077
+export HOME=/tmp
+test "$(wc -l </proc/net/route)" -eq 1
+for state_file in /sys/class/net/*/operstate; do
+    [[ $state_file == /sys/class/net/lo/operstate || $(<"$state_file") == down ]]
+done
+state=$(mktemp -d)
+bin=/opt/bin
+args=(-datadir="$state" -conf=/opt/test/bitcoin.conf)
+"$bin/bitcoind" "${args[@]}" -nosettings -printtoconsole=0 -daemonwait
+rpc() {
+    "$bin/bitcoin-cli" "${args[@]}" -rpcwait -rpcwaittimeout=30 "$@"
+}
+trap 'rpc stop >/dev/null' EXIT
+info=$(rpc getblockchaininfo)
+grep -Eq '"chain": *"main"' <<<"$info"
+grep -Eq '"blocks": *0,' <<<"$info"
+grep -Eq '"pruned": *true' <<<"$info"
+grep -Eq '"initialblockdownload": *true' <<<"$info"
+network=$(rpc getnetworkinfo)
+grep -Eq '"networkactive": *false' <<<"$network"
+grep -Eq '"connections": *0,' <<<"$network"
+if rpc listwallets >/dev/null 2>"$state/wallet.err"; then exit 1; fi
+grep -q -- '-32601' "$state/wallet.err"
+test ! -e "$state/wallets"
+echo "Core validated configuration with zero peers, network disabled, pruning enabled and no wallet RPC."

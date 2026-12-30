@@ -10,8 +10,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: shellcheck scripts/pool-stats/{run,teardown,hour-pool} scripts/acceptance/{boot,seal} scripts/pilot/{prepare,hosted,send,launch,guest,cleanup} scripts/release/{prepare,collect-regtest} scripts/preflight/{build-test-image,pool-certificate,prepare-trust,probe,rehearse,public-lease,transport,transport-host} scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest,m3/run}
+      - run: shellcheck scripts/pool-stats/{run,teardown,hour-pool,sync/guest,sync/offline} scripts/acceptance/{boot,seal} scripts/pilot/{prepare,hosted,send,launch,guest,cleanup} scripts/release/{prepare,collect-regtest} scripts/preflight/{build-test-image,pool-certificate,prepare-trust,probe,rehearse,public-lease,transport,transport-host} scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest,m3/run}
       - run: scripts/staging/budget preview | jq -e '.Thresholds==[50,80,100] and .Budget.BudgetLimit.Amount=="150"'
       - run: node --test scripts/pool-stats/*.test.mjs scripts/acceptance/*.test.mjs scripts/rehearsal/*.test.mjs scripts/preflight/*.test.mjs
+      - name: Check private hosted statistics rehearsal
+        working-directory: scripts/pool-stats/hosted
+        run: |
+          shellcheck -x -P . bootstrap launch destroy deploy-edge verify start-sessions publish-site context boundary session isolate local-core fixture-cc build
+          python3 -B -m unittest test_projections
+          node --test viewer.test.mjs
       - run: python3 -B -m unittest discover -s scripts/release
       - run: python3 -B -m unittest discover -s scripts/pilot

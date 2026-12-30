@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=context
+source "$(dirname "$0")/context" "${1:?private work directory required}"
+test -s "$work/edge.json"
+cd ../../../../degen-pool-web
+out=output/private-hosted
+VITE_POOL_BUNDLE=1 bunx --no-install vite build --mode ordinary-regtest --outDir "$out" >"$work/site.log"
+grep -Fl '/stats/pool.json' "$out"/assets/*.js >/dev/null
+for file in "$out"/assets/*.js "$out"/assets/*.css "$out"/index.html; do
+    case "$file" in
+    *.css) mime=text/css ;;
+    *.js) mime=text/javascript ;;
+    *.html) mime=text/html ;;
+    esac
+    key=${file#"$out"/}
+    [[ $key == index.html || $key =~ ^assets/[-a-zA-Z0-9_]+\.(css|js)$ ]]
+    aws s3api put-object --bucket "$bucket" --key "$key" --body "$file" --cache-control no-store --content-type "$mime" >"$work/site-upload.json"
+done
+echo "Private dashboard uploaded."
