@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Read-only, aggregate checks on the node-only staging host. No credentials leave it.
+set -euo pipefail
+cd /opt/bitaxe
+test "$(<chain)" = mainnet
+run=/run/bitaxe-private-sync
+bash "$run/probe" status >/dev/null
+rpc() {
+    runtime/bitcoin-31.1/bin/bitcoin-cli -datadir=/var/lib/bitaxe-private-core \
+        -conf="$run/bitcoin.conf" -rpcclienttimeout=30 "$@"
+}
+snapshot=$(rpc getblockchaininfo)
+peers=$(rpc getnetworkinfo | jq -ce '{outbound:.connections_out,inbound:.connections_in,active:.networkactive}')
+zmq=$(rpc getzmqnotifications | jq -ce '[.[]|select(.type=="pubhashblock" and .address=="tcp://127.0.0.1:28332")]|length')
+sockets=$(ss -Hlnut | awk '{print $5}' | awk -F: '{print $NF}' | jq -csR 'split("\n")|map(select(test("^[0-9]+$"))|tonumber)|unique')
+free=$(df -BM --output=avail /var/lib/bitaxe-private-core | tail -1 | tr -cd 0-9)
+jq -ce --argjson peers "$peers" --argjson zmq "$zmq" --argjson ports "$sockets" --argjson free "$free" '
+  {chain,blocks,headers,time,pruned,initialblockdownload,bestblockhash,peers:$peers,freeMiB:$free,
+   localBlockNotifications:($zmq==1),legacyIngress:($ports|any(.==3333 or .==3334 or .==3336 or .==3337)),
+   observedAt:(now|floor)}' <<<"$snapshot"

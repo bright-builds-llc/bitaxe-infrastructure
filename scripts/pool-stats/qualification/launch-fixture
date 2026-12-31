@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Exercise the real Stratum configuration without accepting any deployment input."""
+
+import os
+import sys
+from pathlib import Path
+from subprocess import SubprocessError
+
+from policy import Limits, check_layout, inspect_profile, require
+
+try:
+    require(
+        len(sys.argv) == 5 and sys.argv[1::2] == ["--config", "--ordinary-stats-dir"],
+        "arguments",
+    )
+    config, export = Path(sys.argv[2]), Path(sys.argv[4])
+    candidate = inspect_profile(
+        config, export, "regtest", Limits(512, 4096, 8192), os.environ
+    )
+    check_layout(candidate.paths, config.parent, fresh=True)
+    for path in candidate.paths:
+        path.mkdir(mode=0o700)
+    keys = (
+        "P2POOL_BITCOINRPC__USERNAME",
+        "P2POOL_BITCOINRPC__PASSWORD",
+        "P2POOL_STRATUM__MAXIMUM_DIFFICULTY",
+        "PATH",
+        "HOME",
+    )
+    binary = "/verified/hydrapool"
+    os.execve(binary, [binary, *sys.argv[1:]], {k: os.environ[k] for k in keys})
+except (
+    KeyError,
+    OSError,
+    RuntimeError,
+    SubprocessError,
+    TypeError,
+    ValueError,
+) as error:
+    print("Preflight rejected the fixture:", type(error).__name__, file=sys.stderr)
+    sys.exit(1)

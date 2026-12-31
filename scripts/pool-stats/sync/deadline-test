@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Exercise the launcher's deadline helper only, with simulated systemd and time.
+set -euo pipefail
+cd "$(dirname "$0")"
+export unit=bitaxe-private-sync
+date() {
+    if [[ $1 == +%s ]]; then
+        echo 1798657869
+    else
+        test "$*" = '-u -d @1798917069 +%F %T UTC'
+        echo '2027-01-02 19:11:09 UTC'
+    fi
+}
+systemd-run() {
+    test "$*" = '--quiet --unit=bitaxe-private-sync-deadline --on-calendar=2027-01-02 19:11:09 UTC --timer-property=AccuracySec=1s /usr/bin/systemctl poweroff'
+}
+systemctl() {
+    if [[ $1 == is-active ]]; then return 0; fi
+    test "$1" = list-timers
+    printf '[{"unit":"bitaxe-private-sync-deadline.timer","next":%s000000}]\n' "$reported"
+}
+# shellcheck disable=SC1090
+source <(sed -n '/^arm_deadline() {$/,/^}$/p' guest)
+reported=1798917069
+arm_deadline 72
+reported=1798956179
+if arm_deadline 72; then exit 1; fi
+echo 'Fixed UTC shutdown and rejection of a shifted deadline verified.'

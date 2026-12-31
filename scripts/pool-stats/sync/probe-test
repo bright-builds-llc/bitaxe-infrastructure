@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=probe
+source "$here/probe"
+root=$(mktemp -d)
+trap 'rm -r "$root"' EXIT
+cd "$root"
+mkdir -p runtime/bitcoin-31.1/bin
+run=$PWD
+state=$PWD
+cat >runtime/bitcoin-31.1/bin/bitcoin-cli <<'FIXTURE'
+#!/usr/bin/env bash
+set -euo pipefail
+echo attempt >>attempts
+if [[ $(wc -l <attempts) -eq 2 ]]; then
+    echo '{"blocks":12}'
+    exit 0
+fi
+echo partial
+echo private-error >&2
+exit 1
+FIXTURE
+chmod 700 runtime/bitcoin-31.1/bin/bitcoin-cli
+test "$(rpc getblockchaininfo)" = '{"blocks":12}'
+test "$(wc -l <attempts)" -eq 2
+if rpc getpeerinfo >record 2>diagnostic; then exit 1; fi
+test "$(wc -l <attempts)" -eq 4
+test ! -s record
+test "$(<diagnostic)" = 'Core read unavailable after retry.'
+if rpc setnetworkactive; then exit 1; fi
+test "$(wc -l <attempts)" -eq 4
+echo 'Read-only retries, partial responses and persistent failure checks passed.'

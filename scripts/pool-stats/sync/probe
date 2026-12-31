@@ -2,6 +2,25 @@
 # Only aggregate fields leave the node. Peer identities and raw Core replies stay private.
 set -euo pipefail
 umask 077
+# A busy initial download can outlast a single RPC timeout. Only retry
+# read-only calls, and never pipe a partial first response into the sample.
+rpc() {
+    case "$1" in
+    getpeerinfo | getnettotals | getblockchaininfo) ;;
+    *) return 2 ;;
+    esac
+    local response
+    local -a cli=(runtime/bitcoin-31.1/bin/bitcoin-cli -datadir="$state" -conf="$run/bitcoin.conf" -rpcclienttimeout=13)
+    if ! response=$("${cli[@]}" "$1" 2>/dev/null); then
+        sleep 1
+        response=$("${cli[@]}" "$1" 2>/dev/null) || {
+            echo 'Core read unavailable after retry.' >&2
+            return 1
+        }
+    fi
+    printf '%s\n' "$response"
+}
+if [[ ${BASH_SOURCE[0]:-$0} != "$0" ]]; then return; fi
 cd /opt/bitaxe
 test "$(<chain)" = mainnet
 unit=bitaxe-private-sync
@@ -10,9 +29,6 @@ state=/var/lib/bitaxe-private-core
 test -s runtime/hydrapool.mainnet.toml.disabled
 systemctl is-active --quiet "$unit.service"
 systemctl is-active --quiet "$unit-deadline.timer"
-rpc() {
-    runtime/bitcoin-31.1/bin/bitcoin-cli -datadir="$state" -conf="$run/bitcoin.conf" -rpcclienttimeout=20 "$@"
-}
 # systemctl emits the next real-time deadline in microseconds.
 deadline=$(systemctl list-timers --output=json --no-pager "$unit-deadline.timer" |
     jq -er --arg unit "$unit-deadline.timer" 'select(length==1 and .[0].unit==$unit) | .[0].next / 1000000 | floor')

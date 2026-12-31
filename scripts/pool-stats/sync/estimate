@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Keep the Systems Manager response well below its inline output limit.
+set -euo pipefail
+cd /opt/bitaxe
+test "$(<chain)" = mainnet
+run=/run/bitaxe-private-sync
+systemctl is-active --quiet bitaxe-private-sync-observe.timer
+stamp=$(cat "$run/observer-start")
+[[ $stamp =~ ^[0-9]{10}$ ]]
+file=runtime/sync-$stamp.jsonl
+test -f "$file" && test ! -L "$file"
+test "$(stat -c '%U:%a' "$file")" = root:600
+current=$(bash "$run/probe" status)
+tail -n 14 "$file" | jq -ces --argjson current "$current" '
+    {current:$current,history:map([.observedAt,.progress,.stopAt])}'

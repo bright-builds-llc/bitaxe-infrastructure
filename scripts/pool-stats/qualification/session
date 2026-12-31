@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Source the pinned harness inside its own workspace to preserve its cleanup.
+set -euo pipefail
+umask 077
+test "$(id -u)" != 0
+ip -j link | jq -e '[.[]|select(.flags|index("UP"))|.ifname]==["lo"]' >/dev/null
+ip -j route | jq -e 'length==0' >/dev/null
+mkdir -p /tmp/tools
+cp /qualification/local-core /tmp/tools/curl
+chmod 700 /tmp/tools/curl
+export HOME=/tmp PATH=/tmp/tools:$PATH GATE_ROOT=/gate HYDRAPOOL_BINARY=/qualification/launch-fixture
+# shellcheck disable=SC1091
+source "$(dirname "$0")/regtest.sh" variable
+: "${hydra_pid:?}" "${bitcoin_pid:?}" "${bitcoin_bin:?}" "${P1_STATS_DIR:?}"
+python3 -B /qualification/exercise.py "$hydra_pid" "$bitcoin_pid" "$bitcoin_bin/bitcoind" \
+    "$(dirname "$P1_STATS_DIR")/pool.toml" "$P1_STATS_DIR"

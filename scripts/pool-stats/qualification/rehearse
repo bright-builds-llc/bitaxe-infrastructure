@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# No remote account, wallet, hardware or real chain data is required.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+test "$(id -u)" != 0
+pool=4e83500b3183c152a36261df066cd82e71659b14
+gate=0ccc9435b5c32087cb9e8132b69393312d2a45da
+case "$(docker info --format '{{.Architecture}}')" in
+aarch64 | arm64)
+    arch=arm64
+    machine=aarch64
+    digest=dcf1873f2208ba4f962f3398d47e154c39c0084be8f4553e05c940d0ace3d004
+    ;;
+x86_64 | amd64)
+    arch=amd64
+    machine=x86_64
+    digest=b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e
+    ;;
+*) exit 2 ;;
+esac
+mkdir -p ../../../.codex/tasks
+work=$(mktemp -d ../../../.codex/tasks/ordinary-source.XXXXXXXX)
+work=$(cd "$work" && pwd -P)
+echo "Private build and test results under .codex/tasks/$(basename "$work")"
+mkdir "$work/pool" "$work/gate" "$work/out"
+git -C ../../../../hydrapool-p1-port archive "$pool" | tar xf - -C "$work/pool"
+git -C ../../../../bitaxe-turnstile-system archive "$gate" scripts/hydra-regtest-stack.sh integration/hydra-solo | tar xf - -C "$work/gate"
+cp session "$work/pool/scripts/p1/qualification"
+cp -R "$work/gate" "$work/closed"
+template="$work/closed/integration/hydra-solo/config.toml.template"
+sed 's/^listen_address = .*/listen_address = ""/' "$template" >"$template.new"
+mv "$template.new" "$template"
+grep -qx 'listen_address = ""' "$template"
+curl -fsSL --retry 3 "https://bitcoincore.org/bin/bitcoin-core-31.1/bitcoin-31.1-$machine-linux-gnu.tar.gz" -o "$work/out/core.tar.gz"
+printf '%s  %s\n' "$digest" "$work/out/core.tar.gz" | shasum -a 256 -c - >/dev/null
+echo 'Building the pinned pool and isolated Linux runtime.'
+docker run --rm --platform "linux/$arch" --cpus 8 --memory 14g --tmpfs /work:rw,exec,size=7g \
+    -v "$work/pool:/source:ro" -v "$work/out:/out" -v "$PWD/build:/build:ro" \
+    rust:1.91.1-bookworm bash /build >"$work/build.log" 2>&1
+docker build --platform "linux/$arch" --iidfile "$work/runtime-id" - <Dockerfile >"$work/runtime.log" 2>&1
+for profile in gate closed; do
+    echo "Checking the $profile template on regtest."
+    docker run --rm --platform "linux/$arch" --pull never --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,exec,nosuid,nodev,size=768m \
+        -v "$PWD:/qualification:ro" -v "$work/out:/verified:ro" -v "$work/pool:/pool:ro" -v "$work/$profile:/gate:ro" \
+        "$(cat "$work/runtime-id")" bash /pool/scripts/p1/qualification >"$work/$profile.log" 2>&1
+    grep '^{"network"' "$work/$profile.log"
+done

@@ -39,6 +39,20 @@ verify_binaries() {
         sha256sum --check --status
 }
 
+arm_deadline() {
+    local hours=$1
+    # A relative OnActive timer moved by almost eleven hours during a package
+    # update. Bind this paid window to one UTC instant across manager reloads.
+    local stop_at calendar
+    stop_at=$(($(date +%s) + hours * 3600))
+    calendar=$(date -u -d "@$stop_at" '+%F %T UTC')
+    systemd-run --quiet --unit="$unit-deadline" --on-calendar="$calendar" --timer-property=AccuracySec=1s /usr/bin/systemctl poweroff
+    systemctl is-active --quiet "$unit-deadline.timer"
+    systemctl list-timers --output=json --no-pager "$unit-deadline.timer" |
+        jq -e --argjson stop "$stop_at" --arg timer "$unit-deadline.timer" \
+            'length==1 and .[0].unit==$timer and (.[0].next/1000000|floor)==$stop' >/dev/null
+}
+
 start_sync() {
     local hours=$1 sockets free used
     [[ $hours =~ ^([1-9]|[1-6][0-9]|7[0-2])$ ]]
@@ -58,8 +72,7 @@ start_sync() {
     install -m 755 "$bin/bitcoind" "$run/bitcoind"
     # The operator supplies the checked-in, non-secret configuration on stdin.
     install -m 644 /dev/stdin "$run/bitcoin.conf"
-    systemd-run --quiet --unit="$unit-deadline" --on-active="${hours}h" --timer-property=AccuracySec=1s /usr/bin/systemctl poweroff
-    systemctl is-active --quiet "$unit-deadline.timer"
+    arm_deadline "$hours"
     systemd-run --quiet --collect --unit="$unit" --service-type=exec --uid="$account" --gid="$account" \
         -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectHome=yes -p ProtectSystem=strict \
         -p "ReadWritePaths=$state" -p UMask=0077 -p TimeoutStopSec=300 \

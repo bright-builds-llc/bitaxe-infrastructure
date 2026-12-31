@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { estimate } from "./sync-eta.mjs";
 import { aws, checkBudget, checkedHost } from "./parked.mjs";
 
 function check(ok, message) {
@@ -16,9 +17,16 @@ function duration(value) {
 
 /** Package only checked-in guest code and policy, never operator-provided shell text. */
 export function guestCommand(action, hours) {
-    check(["start", "status", "monitor", "stop"].includes(action), "Unknown operation");
+    check(["start", "status", "estimate", "monitor", "stop"].includes(action), "Unknown operation");
     const read = (name) => readFileSync(new URL("./sync/" + name, import.meta.url), "utf8");
-    const guest = read(action === "status" ? "probe" : action === "monitor" ? "monitor" : "guest");
+    const scripts = {
+        status: "probe",
+        estimate: "estimate",
+        monitor: "monitor",
+        start: "guest",
+        stop: "guest",
+    };
+    const guest = read(scripts[action]);
     const config = action === "monitor" ? read("probe") : read("bitcoin.conf");
     const args = action === "start" ? "start " + duration(hours) : action;
     return (
@@ -146,7 +154,10 @@ const cloud = { checkBudget, checkedHost, move, wait, runGuest };
 /** Operate only on the mainnet staging host. No mutation without an explicit action. */
 export async function sync(args, platform = cloud) {
     const [action = "plan", hours] = args;
-    check(["plan", "start", "status", "monitor", "stop"].includes(action), "Unknown operation");
+    check(
+        ["plan", "start", "status", "estimate", "monitor", "stop"].includes(action),
+        "Unknown operation",
+    );
     if (action === "start") {
         check(args.length === 2, "Expected duration");
         duration(hours);
@@ -155,6 +166,11 @@ export async function sync(args, platform = cloud) {
     const required = action === "plan" || action === "start" ? "stopped" : "running";
     const { id, report } = platform.checkedHost(required);
     if (action === "plan") return { ...report, budgetAlertsVerified: true };
+    if (action === "estimate") {
+        const { current, history } = await platform.runGuest(id, action);
+        const node = progressReport(current);
+        return { ...node, ...estimate(node, history) };
+    }
     if (action === "status" || action === "monitor")
         return progressReport(await platform.runGuest(id, action));
     if (action === "stop") {

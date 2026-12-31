@@ -4,6 +4,10 @@ This bounded AWS rehearsal accepts a saved ordinary regtest session or live aggr
 
 For the full Linux host, persistent collector and signed CloudFront exercise, follow the [private hosted regtest](hosted/README.md). It has a separate lifecycle and needs no running pilot instance.
 
+## Production source qualification
+
+The [node and ordinary source checks](qualification/README.md) cover private node readiness, reviewed inputs, dedicated state, runtime socket ownership and fresh exports. The isolated Linux rehearsal tests the routing checks with real regtest processes. It leaves the AWS pool and public dashboard disabled.
+
 ## Read-only mainnet preflight
 
 Run `node scripts/pool-stats/parked.mjs` from the infrastructure root before planning a private mainnet sync. It checks the existing Ohio staging budget alerts and compares the mainnet stack resources with EC2, EBS, IAM and the public staging zone. The command accepts no target overrides. It reads cloud inventory without starting a host, sending an SSM command, or changing DNS. It prints a redacted result and exits nonzero on drift or missing evidence. The check is for the existing parked stack with its 200 GiB encrypted gp3 root. The disk is deleted on termination. Stop the instance to retain it.
