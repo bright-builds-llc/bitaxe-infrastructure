@@ -10,7 +10,7 @@ rpc() {
     *) return 2 ;;
     esac
     local response
-    local -a cli=(runtime/bitcoin-31.1/bin/bitcoin-cli -datadir="$state" -conf="$run/bitcoin.conf" -rpcclienttimeout=13)
+    local -a cli=(runtime/bitcoin-31.1/bin/bitcoin-cli -datadir="$state" -conf="$run/bitcoin.conf" -rpcclienttimeout=35)
     if ! response=$("${cli[@]}" "$1" 2>/dev/null); then
         sleep 1
         response=$("${cli[@]}" "$1" 2>/dev/null) || {
@@ -36,14 +36,28 @@ free=$(df -BM --output=avail "$state" | tail -1 | tr -cd 0-9)
 peers=$(rpc getpeerinfo | jq -ce 'select(all(.[]; .inbound==false)) |
     {outbound:length,preHeaders:([0,.[].presynced_headers]|max)}')
 transfer=$(rpc getnettotals | jq -ce '{receivedBytes:.totalbytesrecv,sentBytes:.totalbytessent}')
-report=$(rpc getblockchaininfo | jq -ce --argjson peers "$peers" --argjson transfer "$transfer" \
+# Store cumulative host and process counters so comparisons can use deltas.
+pid=$(systemctl show "$unit.service" -p MainPID --value)
+[[ $pid =~ ^[1-9][0-9]*$ && $(readlink "/proc/$pid/exe") == "$run/bitcoind" ]]
+cpu=$(awk '/^cpu / {print $2+$3+$4+$5+$6+$7+$8+$9, $2+$3+$4+$7+$8, $6}' /proc/stat)
+read -r total busy wait_ticks <<<"$cpu"
+mem=$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)
+rss=$(awk '/^VmRSS:/ {print int($2/1024)}' "/proc/$pid/status")
+io=$(awk '/^read_bytes:/ {r=$2} /^write_bytes:/ {w=$2} END {print r,w}' "/proc/$pid/io")
+read -r disk_read disk_write <<<"$io"
+cache=1024
+if grep -zqx -- '-dbcache=8192' "/proc/$pid/cmdline"; then cache=8192; fi
+measurements=$(jq -cn --argjson total "$total" --argjson busy "$busy" --argjson wait "$wait_ticks" \
+    --argjson mem "$mem" --argjson rss "$rss" --argjson read "$disk_read" --argjson write "$disk_write" --argjson cache "$cache" \
+    '{cpuTicks:$total,busyTicks:$busy,waitTicks:$wait,availableMiB:$mem,coreRssMiB:$rss,readBytes:$read,writeBytes:$write,cacheMiB:$cache}')
+report=$(rpc getblockchaininfo | jq -ce --argjson perf "$measurements" --argjson peers "$peers" --argjson transfer "$transfer" \
     --argjson deadline "$deadline" --argjson free "$free" '
     select(.chain=="main" and .pruned==true and $deadline>now and (.initialblockdownload|type)=="boolean") |
     .initialblockdownload as $ibd |
     {blocks,headers,progress:.verificationprogress,tipTime:.time,storedBytes:.size_on_disk,
      observedAt:(now|floor),stopAt:$deadline,freeMiB:$free} + $peers + $transfer |
     select(all(.[]; type=="number" and .>=0)) |
-    . + {chain:"main",initialDownload:$ibd}')
+    . + {chain:"main",initialDownload:$ibd,performance:$perf}')
 case "${1:?status or record}" in
 status) printf '%s\n' "$report" ;;
 record)

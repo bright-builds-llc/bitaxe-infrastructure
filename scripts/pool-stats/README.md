@@ -58,6 +58,8 @@ The live check covers continued local mining during the AWS publication outage. 
 
 ## Compare a private day before public cutover
 
+Start with the [offline day rehearsal](day/README.md). It runs on a local fixture with explicit simulation markers. The live checker rejects marked or interrupted captures.
+
 `node scripts/pool-stats/compare-day.mjs HOST_JSON EDGE_JSON` compares two independently recorded, owner-only JSON files. The tool has no credentials, network calls or deployment action. Its output contains only aggregate counts and elapsed times. Keep both input journals private and preserve their origin separately. Matching files alone cannot establish that the operator used the intended source.
 
 Both journals must identify `network` as `mainnet` and `mode` as `ordinary-solo`. Each side needs at least 5,761 matching observations at approximately 15-second intervals. The source clock, each wall-clock receipt series and both monotonic clocks must each cover 24 hours. If a clock is slightly short, continue recording. Never pad or rescale time.

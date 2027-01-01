@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Re-enable outbound networking once per replacement process, never on a peer-count signal.
+set -euo pipefail
+umask 077
+
+invocation() {
+    local value
+    value=$(systemctl show "$unit.service" -p InvocationID --value)
+    [[ $value =~ ^[a-f0-9]{32}$ ]] || return 1
+    printf '%s\n' "$value"
+}
+
+verify_window() {
+    local expiry=$1 current
+    [[ $expiry =~ ^[0-9]{10}$ ]]
+    current=$(date +%s)
+    ((current < expiry && expiry - current <= 72 * 3600))
+    systemctl is-active --quiet "$unit-deadline.timer"
+    systemctl list-timers --output=json --no-pager "$unit-deadline.timer" |
+        jq -e --argjson stop "$expiry" --arg timer "$unit-deadline.timer" \
+            'length==1 and .[0].unit==$timer and (.[0].next/1000000|floor)==$stop' >/dev/null
+}
+
+verify_process() {
+    local pid listener other
+    test "$(<chain)" = mainnet
+    test -s runtime/hydrapool.mainnet.toml.disabled
+    test ! -e /run/bitaxe-m4
+    test "$(systemctl show "$unit.service" -p User --value)" = bitaxe-sync
+    pid=$(systemctl show "$unit.service" -p MainPID --value)
+    [[ $pid =~ ^[1-9][0-9]*$ ]]
+    test "$(readlink "/proc/$pid/exe")" = "$run/bitcoind"
+    printf '%s  %s\n' \
+        986e63b3c8770f08d0059820ad3dd085d1ab9e1bea23946c243f858a06888a08 "$run/bitcoind" \
+        4e3a0fde23ec768a61cdd193602be937b29b6e8f21bcb614af87a2786bf86034 "$cli" \
+        9b4e626d328dd44aa482374843d01ed2c51fb1f8c81d630068ab76a1d6740951 "$run/bitcoin.conf" |
+        sha256sum --check --status
+    listener=$(ss -Hlnpt '( sport = :8332 )')
+    awk -v owner="pid=$pid," 'NR==1 && $4=="127.0.0.1:8332" && index($0,owner){ok=1} END{exit !(ok && NR==1)}' <<<"$listener"
+    other=$(ss -Hlnt '( sport = :8333 or sport = :3336 or sport = :3337 or sport = :28332 )')
+    test -z "$other"
+}
+
+rpc() {
+    "$cli" -datadir=/var/lib/bitaxe-private-core -conf="$run/bitcoin.conf" -rpcclienttimeout=15 "$@" 2>/dev/null
+}
+
+recover() {
+    local mode=$1 expiry=$2 active previous="" peers
+    if ! systemctl is-active --quiet "$unit.service"; then
+        [[ $mode == check ]] && return 0
+        return 1
+    fi
+    active=$(invocation)
+    if [[ -f $run/resumed ]]; then
+        previous=$(<"$run/resumed")
+        [[ $previous =~ ^[a-f0-9]{32}$ ]]
+    fi
+    # Missing state is never interpreted as permission to change networking.
+    if [[ $mode == check ]]; then
+        test -n "$previous"
+        [[ $previous != "$active" ]] || return 0
+    else
+        test "$mode" = arm
+    fi
+    verify_window "$expiry"
+    verify_process
+    rpc getblockchaininfo | jq -e '.chain=="main" and .pruned==true' >/dev/null
+    rpc getindexinfo | jq -e 'has("txindex") | not' >/dev/null
+    peers=$(rpc getnetworkinfo)
+    jq -e '.connections_in==0 and (.networkactive|type)=="boolean"' <<<"$peers" >/dev/null
+    if jq -e '.networkactive==false' <<<"$peers" >/dev/null; then
+        # Arming must observe a healthy baseline. Only a new invocation may resume.
+        test "$mode" = check
+        jq -e '.connections==0' <<<"$peers" >/dev/null
+        verify_window "$expiry"
+        test "$(invocation)" = "$active"
+        rpc setnetworkactive true | jq -e '.==true' >/dev/null
+        rpc getnetworkinfo | jq -e '.networkactive==true and .connections_in==0' >/dev/null
+        echo "Outbound networking restored after a verified Core restart."
+    fi
+    test "$(invocation)" = "$active"
+    printf '%s\n' "$active" >"$run/resumed.new"
+    mv "$run/resumed.new" "$run/resumed"
+}
+
+if [[ ${BASH_SOURCE[0]:-$0} == "$0" ]]; then
+    cd /opt/bitaxe
+    unit=bitaxe-private-sync
+    run=/run/$unit
+    cli=/opt/bitaxe/runtime/bitcoin-31.1/bin/bitcoin-cli
+    exec 9<runtime/bitcoin.lock
+    flock -w 5 9
+    recover "${1:?arm or check}" "${2:?approved stop epoch}"
+fi

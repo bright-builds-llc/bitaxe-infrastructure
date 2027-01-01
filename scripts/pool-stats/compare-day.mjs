@@ -90,7 +90,25 @@ function verifyTime(receipts, now) {
 
 /** Compare the two independent journals. No pooling of different networks or process runs. */
 export function compareDay(source, edge, now = Date.now()) {
+    requireMatch(
+        !Object.hasOwn(source, "fixture") && !Object.hasOwn(edge, "fixture"),
+        "Fixture is not a live qualification",
+    );
+    return reconcile(source, edge, now);
+}
+
+/** Run the same checks on explicitly marked artificial time and data. */
+export function compareFixtureDay(source, edge, now) {
+    requireMatch(
+        source.fixture === true && edge.fixture === true,
+        "Both journals must be fixtures",
+    );
+    return { ...reconcile(source, edge, now), fixture: true };
+}
+
+function reconcile(source, edge, now) {
     for (const input of [source, edge]) {
+        requireMatch(!input.invalidated, "Interrupted capture");
         requireMatch(
             input.network === "mainnet" && input.mode === "ordinary-solo",
             "Expected ordinary mainnet",

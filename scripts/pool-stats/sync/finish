@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Stop only after the same healthy Core process reaches the tip twice.
+set -euo pipefail
+umask 077
+
+check_tip() {
+    local tip net
+    tip=$(rpc getblockchaininfo) || return 1
+    net=$(rpc getnetworkinfo) || return 1
+    jq -cen --argjson tip "$tip" --argjson net "$net" --argjson now "$1" '
+      if $tip.chain=="main" and $tip.pruned==true and $tip.initialblockdownload==false
+        and ($tip.blocks|type)=="number" and $tip.blocks>0 and $tip.blocks==$tip.headers
+        and ($tip.bestblockhash|test("^[0-9a-f]{64}$"))
+        and $tip.verificationprogress>=0.999 and $tip.verificationprogress<=1
+        and ($tip.time-$now|fabs)<=7200 and $tip.warnings==[]
+        and $net.networkactive==true and $net.connections_out>0 and $net.connections_in==0
+      then {blocks:$tip.blocks,hash:$tip.bestblockhash,peers:$net.connections_out,at:$now}
+      else {} end'
+}
+
+finish_if_ready() {
+    local expiry=$1 id now tip prior height last
+    verify_window "$expiry"
+    systemctl is-active --quiet "$unit.service"
+    systemctl is-active --quiet "$unit-resume.timer"
+    id=$(invocation)
+    test "$id" = "$(<"$run/resumed")"
+    now=$(date +%s)
+    if ! tip=$(check_tip "$now"); then
+        rm -f "$run/previous-tip"
+        echo "Unable to verify tip. Waiting for two fresh observations." >&2
+        return 1
+    fi
+    if [[ $tip == '{}' ]]; then
+        rm -f "$run/previous-tip"
+        return 0
+    fi
+    prior='{}'
+    if [[ -s $run/previous-tip ]]; then prior=$(<"$run/previous-tip"); fi
+    jq -c --arg id "$id" '.+{id:$id}' <<<"$tip" >"$run/previous-tip.new"
+    mv "$run/previous-tip.new" "$run/previous-tip"
+    if ! jq -en --argjson a "$prior" --argjson b "$tip" --arg id "$id" '
+        $a.id==$id and ($b.at-$a.at)>=240 and ($b.at-$a.at)<=420 and $b.blocks>=$a.blocks' >/dev/null; then
+        return 0
+    fi
+    # Do not block the restart guard during slow initial-download probes.
+    flock -w 10 9
+    height=$(jq -r .blocks <<<"$prior")
+    test "$(rpc getblockhash "$height")" = "$(jq -r .hash <<<"$prior")"
+    verify_process
+    last=$(bash "$run/probe" status)
+    jq -e --argjson tip "$tip" --argjson expiry "$expiry" '
+        .stopAt==$expiry and .chain=="main" and .initialDownload==false and
+        .blocks==.headers and .blocks>=$tip.blocks and .outbound>0 and .performance.cacheMiB==8192
+        and .observedAt>=$tip.at and .progress>=0.999 and .freeMiB>0' <<<"$last" >/dev/null
+    verify_window "$expiry"
+    test "$(invocation)" = "$id"
+    # Preserve a final private point and make the clean shutdown observable.
+    printf '%s\n' "$last" >"runtime/completed-$expiry.json"
+    systemctl stop "$unit.service"
+    test "$(systemctl show "$unit.service" -p ActiveState --value)" = inactive
+    jq -cr --argjson first "$prior" '
+        "PrivateSyncComplete " + ({first:$first.at,last:.observedAt,blocks,headers,outbound,freeMiB,progress,stopAt}|tojson)' <<<"$last"
+    systemctl poweroff
+}
+
+if [[ ${BASH_SOURCE[0]:-$0} == "$0" ]]; then
+    cd /opt/bitaxe
+    unit=bitaxe-private-sync
+    run=/run/$unit
+    cli=/opt/bitaxe/runtime/bitcoin-31.1/bin/bitcoin-cli
+    # shellcheck source=resume
+    source "$run/resume"
+    # Cache flushes during IBD can hold the chain lock for over a minute.
+    # Every RPC used by finish_if_ready is read-only.
+    rpc() {
+        case "$1" in
+        getblockchaininfo | getnetworkinfo | getblockhash) ;;
+        *) return 2 ;;
+        esac
+        "$cli" -datadir=/var/lib/bitaxe-private-core -conf="$run/bitcoin.conf" -rpcclienttimeout=120 "$@" 2>/dev/null
+    }
+    exec 9<runtime/bitcoin.lock
+    finish_if_ready "${1:?original stop epoch}"
+fi

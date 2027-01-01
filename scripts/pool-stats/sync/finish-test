@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# No actual RPC or systemd access in this test.
+set -euo pipefail
+# shellcheck source=finish
+source "$(dirname "$0")/finish"
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+cd "$work"
+run=$work
+unit=fixture
+mkdir runtime
+head_hash=$(printf '%064d' 1)
+clock=1800000000
+expiry=$((clock + 3600))
+id_value=first
+tip=$(jq -cn --arg hash "$head_hash" --argjson now "$clock" '{chain:"main",pruned:true,blocks:800,headers:800,initialblockdownload:false,verificationprogress:1,bestblockhash:$hash,time:$now,warnings:[]}')
+net='{"networkactive":true,"connections_in":0,"connections_out":8}'
+date() { echo "$clock"; }
+invocation() { echo "$id_value"; }
+verify_window() { test "$clock" -lt "$1"; }
+flock() { test "$*" = "-w 10 9"; }
+verify_process() { test "$id_value" = first; }
+systemctl() {
+    case "$1" in
+    is-active) return 0 ;;
+    stop | poweroff) echo "$1" >>actions ;;
+    show) echo inactive ;;
+    *) exit 1 ;;
+    esac
+}
+rpc() {
+    case "$1" in
+    getblockchaininfo)
+        if [[ $mock_tip == timeout ]]; then return 1; fi
+        echo "$mock_tip"
+        ;;
+    getnetworkinfo) echo "$mock_net" ;;
+    getblockhash) echo "$head_hash" ;;
+    *) exit 1 ;;
+    esac
+}
+echo first >resumed
+echo 'echo "{\"chain\":\"main\",\"stopAt\":1800003600,\"outbound\":8,\"initialDownload\":false,\"blocks\":800,\"headers\":800,\"observedAt\":1800000860,\"progress\":1,\"freeMiB\":50000,\"performance\":{\"cacheMiB\":8192}}"' >probe
+mock_net=$net
+mock_tip=timeout
+echo '{}' >previous-tip
+if finish_if_ready "$expiry" 2>/dev/null; then exit 1; fi
+test ! -f previous-tip
+test ! -f actions
+for change in '.initialblockdownload=true' '.headers=801' '.time-=9800' '.verificationprogress=0.95' '.warnings=["alert"]' '.pruned=false' '.chain="regtest"'; do
+    mock_tip=$(jq "$change" <<<"$tip")
+    finish_if_ready "$expiry"
+    test ! -f previous-tip
+done
+mock_tip=$tip
+for change in '.connections_out=0' '.connections_in=1' '.networkactive=false'; do
+    mock_net=$(jq "$change" <<<"$net")
+    finish_if_ready "$expiry"
+    test ! -f previous-tip
+done
+mock_net=$net
+finish_if_ready "$expiry"
+test ! -f actions
+clock=$((clock + 60))
+finish_if_ready "$expiry"
+test ! -f actions
+clock=$((clock + 500))
+finish_if_ready "$expiry"
+test ! -f actions
+clock=$((clock + 300))
+finish_if_ready "$expiry"
+test "$(cat actions)" = $'stop\npoweroff'
+echo 'Verified two fresh tips, spacing, failure cases and stop ordering.'

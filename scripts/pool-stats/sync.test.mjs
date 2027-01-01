@@ -18,7 +18,7 @@ function simulator() {
         outbound: 0,
         freeMiB: 120000,
         observedAt: 20,
-        stopAt: 1000,
+        stopAt: 1798917069,
         preHeaders: 0,
         storedBytes: 1,
         receivedBytes: 2,
@@ -45,6 +45,7 @@ function simulator() {
             assert.equal(host, id);
             calls.push("guest " + action);
             if (action === "start") assert.equal(hours, "3");
+            if (action === "protect") return { protected: true, stopAt: Number(hours) };
             return action === "stop" ? { stopped: true } : sample;
         },
     };
@@ -80,6 +81,7 @@ test("private start checks both parked and running inventory", async () => {
         "wait running",
         "check running",
         "guest start",
+        "guest protect",
     ]);
 });
 
@@ -171,4 +173,20 @@ test("initial Core configuration is walletless, offline and loopback-only", () =
         "rpcallowip=127.0.0.1",
         "rpcport=8332",
     ]);
+});
+
+test("an existing window arms without a power change", async () => {
+    const { platform, calls } = simulator();
+    const report = await sync(["protect", "1798917069"], platform);
+    assert.deepEqual(calls, ["check running", "guest protect"]);
+    assert.deepEqual(report, { protected: true, stopAt: 1798917069 });
+});
+test("a changed deadline cannot be treated as protected", async () => {
+    const { platform, calls } = simulator();
+    platform.runGuest = () => ({ protected: true, stopAt: 1798956179 });
+    await assert.rejects(sync(["protect", "1798917069"], platform), /timer mismatch/);
+    assert.deepEqual(calls, ["check running"]);
+});
+test("invalid stop input does not reach the management shell", () => {
+    assert.throws(() => guestCommand("protect", "1798917069; exit"), /stop epoch/);
 });

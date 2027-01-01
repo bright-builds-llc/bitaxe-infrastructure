@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Create one bounded return rule from the approved resize journal, never from arbitrary resource IDs.
+set -euo pipefail
+umask 077
+export AWS_REGION=us-east-2 AWS_DEFAULT_REGION=us-east-2 AWS_PAGER=''
+cd "$(dirname "$0")"
+tasks=$(cd ../../../.codex/tasks && pwd -P)
+deadline=${1:?original UTC stop epoch required}
+[[ $deadline =~ ^[1-9][0-9]{9}$ && $# == 1 ]]
+left=$((deadline - $(date +%s)))
+((left > 0 && left <= 72 * 3600))
+journal="$tasks/private-resize-$deadline.json"
+test ! -L "$journal"
+host=$(jq -er --argjson stop "$deadline" 'select(.stopAt==$stop)|.id' "$journal")
+disk=$(jq -er .diskId "$journal")
+[[ $host =~ ^i-[a-f0-9]{17}$ && $disk =~ ^vol-[a-f0-9]{17}$ ]]
+node --input-type=module - "$journal" <<'JS'
+import {checkedHost} from "../parked.mjs";
+import {readFileSync} from "node:fs";
+const journal=JSON.parse(readFileSync(process.argv[2]));
+const actual=checkedHost("running","r7i.xlarge");
+if(actual.id!==journal.id || actual.diskId!==journal.diskId) process.exit(1);
+JS
+window="$tasks/return-$deadline"
+mkdir "$window"
+boot=$(aws ec2 describe-instances --instance-ids "$host" --query 'Reservations[0].Instances[0].LaunchTime' --output text)
+expires=$((deadline + 7200))
+expiry_utc=$(jq -nr --argjson epoch "$expires" '$epoch|todate')
+name="sync-return-$(openssl rand -hex 8)"
+printf '%s\n' "$name" >"$window/stack-name"
+python3 -B render.py >"$window/final.yml"
+aws cloudformation validate-template --template-body "file://$window/final.yml" >/dev/null
+aws cloudformation create-stack --stack-name "$name" --template-body "file://$window/final.yml" --capabilities CAPABILITY_IAM \
+    --parameters "ParameterKey=Host,ParameterValue=$host" "ParameterKey=Disk,ParameterValue=$disk" \
+    "ParameterKey=Boot,ParameterValue=$boot" "ParameterKey=Expires,ParameterValue=$expires" "ParameterKey=ExpiryUtc,ParameterValue=$expiry_utc" \
+    --tags Key=Project,Value=bitaxe-staging "Key=WindowEnd,Value=$deadline" >"$window/stack-created.json"
+aws cloudformation wait stack-create-complete --stack-name "$name"
+aws lambda invoke --function-name "$name" --cli-binary-format raw-in-base64-out --payload '{"check":"dry-run"}' \
+    "$window/check.json" | jq -e '.StatusCode==200 and (has("FunctionError")|not)' >/dev/null
+jq -e '.=="dry run authorized"' "$window/check.json" >/dev/null
+echo "Return rule installed. Verify it with the private return-$deadline directory."

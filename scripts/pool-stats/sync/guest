@@ -22,13 +22,15 @@ rpc() {
 report() {
     systemctl is-active --quiet "$unit.service"
     systemctl is-active --quiet "$unit-deadline.timer"
-    local chain_info peers free
+    local chain_info peers free deadline
+    deadline=$(systemctl list-timers --output=json --no-pager "$unit-deadline.timer" |
+        jq -er '.[0].next/1000000|floor')
     chain_info=$(rpc getblockchaininfo)
     peers=$(rpc getnetworkinfo)
     free=$(df -BM --output=avail "$state" | tail -1 | tr -cd 0-9)
-    jq -cen --argjson info "$chain_info" --argjson peers "$peers" --argjson free "$free" '
+    jq -cen --argjson deadline "$deadline" --argjson info "$chain_info" --argjson peers "$peers" --argjson free "$free" '
       select($info.chain=="main" and $info.pruned and $peers.networkactive and $peers.connections_in==0) |
-      {chain:$info.chain,blocks:$info.blocks,headers:$info.headers,initialDownload:$info.initialblockdownload,
+      {stopAt:$deadline,chain:$info.chain,blocks:$info.blocks,headers:$info.headers,initialDownload:$info.initialblockdownload,
        progress:$info.verificationprogress,tipTime:$info.time,outbound:$peers.connections_out,freeMiB:$free}'
 }
 
@@ -44,7 +46,15 @@ arm_deadline() {
     # A relative OnActive timer moved by almost eleven hours during a package
     # update. Bind this paid window to one UTC instant across manager reloads.
     local stop_at calendar
-    stop_at=$(($(date +%s) + hours * 3600))
+    if [[ $hours == until ]]; then
+        stop_at=$2
+        [[ $stop_at =~ ^[1-9][0-9]{9}$ ]]
+        local current
+        current=$(date +%s)
+        ((stop_at > current + 180 && stop_at <= current + 72 * 3600))
+    else
+        stop_at=$(($(date +%s) + hours * 3600))
+    fi
     calendar=$(date -u -d "@$stop_at" '+%F %T UTC')
     systemd-run --quiet --unit="$unit-deadline" --on-calendar="$calendar" --timer-property=AccuracySec=1s /usr/bin/systemctl poweroff
     systemctl is-active --quiet "$unit-deadline.timer"
@@ -55,7 +65,19 @@ arm_deadline() {
 
 start_sync() {
     local hours=$1 sockets free used
-    [[ $hours =~ ^([1-9]|[1-6][0-9]|7[0-2])$ ]]
+    local -a cache=()
+    if [[ $hours == until ]]; then
+        test -s "$state/chainstate/CURRENT"
+        test -s "$state/blocks/index/CURRENT"
+        if [[ $3 == accelerated ]]; then
+            awk '/^MemTotal:/ {ok=($2 >= 30000000)} END {exit !ok}' /proc/meminfo
+            cache=(-dbcache=8192)
+        else
+            test "$3" = baseline
+        fi
+    else
+        [[ $hours =~ ^([1-9]|[1-6][0-9]|7[0-2])$ ]]
+    fi
     test ! -e "$run"
     sockets=$(ss -ltnH '( sport = :8332 or sport = :8333 or sport = :3336 or sport = :3337 or sport = :28332 )')
     test -z "$sockets"
@@ -72,11 +94,11 @@ start_sync() {
     install -m 755 "$bin/bitcoind" "$run/bitcoind"
     # The operator supplies the checked-in, non-secret configuration on stdin.
     install -m 644 /dev/stdin "$run/bitcoin.conf"
-    arm_deadline "$hours"
+    arm_deadline "$@"
     systemd-run --quiet --collect --unit="$unit" --service-type=exec --uid="$account" --gid="$account" \
         -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectHome=yes -p ProtectSystem=strict \
         -p "ReadWritePaths=$state" -p UMask=0077 -p TimeoutStopSec=300 \
-        "$run/bitcoind" -datadir="$state" -conf="$run/bitcoin.conf" -nosettings -printtoconsole=0
+        "$run/bitcoind" -datadir="$state" -conf="$run/bitcoin.conf" -nosettings -printtoconsole=0 "${cache[@]}"
     rpc getblockchaininfo | jq -e '.chain=="main" and .pruned==true' >/dev/null
     rpc getnetworkinfo | jq -e '.networkactive==false and .connections==0' >/dev/null
     rpc getindexinfo | jq -e 'has("txindex") | not' >/dev/null
@@ -87,6 +109,7 @@ start_sync() {
 verify_binaries
 case "${1:?start, status or stop}" in
 start) start_sync "${2:?hours}" ;;
+accelerated | baseline) start_sync until "${2:?original deadline}" "$1" ;;
 status) report ;;
 stop)
     test -f "$run/bitcoin.conf"

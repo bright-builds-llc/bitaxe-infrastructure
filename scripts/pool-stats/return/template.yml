@@ -1,0 +1,88 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One private sync window. Return a guest-stopped host to its baseline type.
+Parameters:
+  Host:
+    Type: String
+    AllowedPattern: 'i-[0-9a-f]{17}'
+  Disk:
+    Type: String
+    AllowedPattern: 'vol-[0-9a-f]{17}'
+  Boot:
+    Type: String
+  Expires:
+    Type: String
+    AllowedPattern: '[0-9]{10}'
+  ExpiryUtc:
+    Type: String
+Resources:
+  ReturnRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SingleWindow
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: '*'
+                Condition:
+                  DateLessThan: {aws:CurrentTime: !Ref ExpiryUtc}
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+                    lambda:SourceFunctionArn: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}'
+              - Effect: Allow
+                Action: ec2:ModifyInstanceAttribute
+                Resource: !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Host}'
+                Condition:
+                  DateLessThan: {aws:CurrentTime: !Ref ExpiryUtc}
+                  StringEquals:
+                    lambda:SourceFunctionArn: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}'
+                    ec2:ResourceTag/Project: bitaxe-staging
+                    ec2:ResourceTag/BitcoinNetwork: mainnet
+                    ec2:InstanceType: r7i.xlarge
+                    ec2:Attribute: InstanceType
+                    ec2:Attribute/InstanceType: m7i.large
+  Return:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref AWS::StackName
+      Role: !GetAtt ReturnRole.Arn
+      Runtime: python3.12
+      Timeout: 60
+      Handler: index.handler
+      Environment:
+        Variables:
+          HOST: !Ref Host
+          DISK: !Ref Disk
+          BOOT: !Ref Boot
+          EXPIRES: !Ref Expires
+      Code:
+        ZipFile: |
+          # INCLUDE_HANDLER
+  OnStop:
+    Type: AWS::Events::Rule
+    Properties:
+      EventPattern:
+        source: [aws.ec2]
+        detail-type: [EC2 Instance State-change Notification]
+        detail:
+          instance-id: [!Ref Host]
+          state: [stopped]
+      Targets:
+        - Arn: !GetAtt Return.Arn
+          Id: RestoreWhenStopped
+          RetryPolicy: {MaximumEventAgeInSeconds: 1800, MaximumRetryAttempts: 5}
+  AllowEvent:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Return
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt OnStop.Arn

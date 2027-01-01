@@ -12,4 +12,8 @@ test -f "$file" && test ! -L "$file"
 test "$(stat -c '%U:%a' "$file")" = root:600
 current=$(bash "$run/probe" status)
 tail -n 14 "$file" | jq -ces --argjson current "$current" '
-    {current:$current,history:map([.observedAt,.progress,.stopAt])}'
+    (map(select(.performance and .performance.cacheMiB==$current.performance.cacheMiB
+          and .stopAt==$current.stopAt and .observedAt<=($current.observedAt-240)
+          and .observedAt>=($current.observedAt-1500))) |
+          min_by((.observedAt-($current.observedAt-1200)) | fabs)) as $base |
+    {current:$current,history:map([.observedAt,.progress,.stopAt]),maybeBaseline:$base}'

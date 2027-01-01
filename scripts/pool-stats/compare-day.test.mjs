@@ -67,6 +67,7 @@ test("compare a fixture day across difficulty changes and exact large counters",
 });
 
 for (const [issue, change, reason] of [
+    ["failed final read", (_, e) => (e.invalidated = true), /Interrupted/],
     ["regtest label", (s) => (s.network = "regtest"), /mainnet/],
     ["strict pool", (_, e) => (e.mode = "strict"), /mainnet/],
     ["missing edge reading", (_, e) => e.receipts.splice(5, 1), /Missing/],

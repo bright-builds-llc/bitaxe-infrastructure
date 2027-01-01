@@ -10,9 +10,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: shellcheck scripts/pool-stats/{run,teardown,hour-pool,sync/guest,sync/offline,sync/probe,sync/monitor,sync/estimate} scripts/acceptance/{boot,seal} scripts/pilot/{prepare,hosted,send,launch,guest,cleanup} scripts/release/{prepare,collect-regtest} scripts/preflight/{build-test-image,pool-certificate,prepare-trust,probe,rehearse,public-lease,transport,transport-host} scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest,m3/run}
+      - run: shellcheck scripts/pool-stats/{run,teardown,hour-pool,day/rehearse,sync/guest,sync/offline,sync/probe,sync/monitor,sync/estimate} scripts/acceptance/{boot,seal} scripts/pilot/{prepare,hosted,send,launch,guest,cleanup} scripts/release/{prepare,collect-regtest} scripts/preflight/{build-test-image,pool-certificate,prepare-trust,probe,rehearse,public-lease,transport,transport-host} scripts/staging/* scripts/rehearsal/{ordinary,aws-regtest,m3/run}
       - run: scripts/staging/budget preview | jq -e '.Thresholds==[50,80,100] and .Budget.BudgetLimit.Amount=="150"'
-      - run: node --test scripts/pool-stats/*.test.mjs scripts/acceptance/*.test.mjs scripts/rehearsal/*.test.mjs scripts/preflight/*.test.mjs
+      - run: node --test scripts/pool-stats/*.test.mjs scripts/pool-stats/day/*.test.mjs scripts/acceptance/*.test.mjs scripts/rehearsal/*.test.mjs scripts/preflight/*.test.mjs
       - name: Check private source qualification
         working-directory: scripts/pool-stats/qualification
         run: |
@@ -21,6 +21,12 @@ jobs:
           ../sync/probe-test
           shellcheck ../sync/deadline-test
           ../sync/deadline-test
+          shellcheck -x -P ../sync ../sync/protect ../sync/resume ../sync/resume-test
+          ../sync/resume-test
+          shellcheck -x -P ../sync ../sync/{finish,finish-test,park}
+          ../sync/finish-test
+          shellcheck ../return/{deploy,verify}
+          python3 -B -m unittest discover -s ../return
           python3 -B -m unittest test_policy
           node --test readiness.test.mjs
       - name: Check private hosted statistics rehearsal

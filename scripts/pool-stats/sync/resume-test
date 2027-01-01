@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Simulate systemd and Core on disk. Never send commands to a real node.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=resume
+source "$here/resume"
+run=$(mktemp -d)
+trap 'rm -r "$run"' EXIT
+cd "$run"
+unit=fixture
+epoch=1798917069
+now=1798700000
+serial=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+reported=$epoch
+service_up=yes
+healthy=yes
+net=true
+ready=yes
+chain=main
+inbound=0
+
+date() { echo "$now"; }
+systemctl() {
+    case "$1" in
+    is-active) test "$service_up" = yes ;;
+    show) echo "$serial" ;;
+    list-timers) printf '[{"unit":"%s-deadline.timer","next":%s000000}]\n' "$unit" "$reported" ;;
+    *) return 1 ;;
+    esac
+}
+verify_process() { test "$healthy" = yes; }
+rpc() {
+    test "$ready" = yes
+    case "$1" in
+    getblockchaininfo) printf '{"chain":"%s","pruned":true}\n' "$chain" ;;
+    getindexinfo) echo '{}' ;;
+    getnetworkinfo)
+        if [[ -e reconnected ]]; then net=true; fi
+        printf '{"networkactive":%s,"connections_in":%s,"connections":0}\n' "$net" "$inbound"
+        ;;
+    setnetworkactive)
+        test "$2" = true
+        echo changed >>calls
+        touch reconnected
+        echo true
+        ;;
+    *) return 1 ;;
+    esac
+}
+
+# Bash suppresses errexit in an if condition. Run refusal checks in a fresh
+# shell with the production helper and simulated platform functions.
+reject() {
+    export service_up healthy serial reported epoch now ready chain inbound net run unit
+    export -f date systemctl verify_process rpc recover verify_window invocation
+    if bash -euo pipefail -c 'recover "$1" "$epoch"' _ "$1"; then
+        echo "Unexpected recovery success in $2." >&2
+        exit 1
+    fi
+    test ! -e calls
+}
+
+net=false
+reject arm "initial pause"
+reject check "no baseline"
+net=true
+recover arm "$epoch"
+test "$(<resumed)" = "$serial"
+net=false
+recover check "$epoch"
+test ! -e calls
+serial=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+service_up=no
+recover check "$epoch"
+test ! -e calls
+service_up=yes
+now=$epoch
+reject check "expired deadline"
+now=1798700000
+reported=1798956179
+reject check "shifted deadline"
+reported=$epoch
+healthy=no
+reject check "wrong executable"
+healthy=yes
+chain=regtest
+reject check "wrong chain"
+chain=main
+inbound=1
+reject check "unexpected inbound connection"
+inbound=0
+ready=no
+reject check "RPC unavailable"
+ready=yes
+recover check "$epoch"
+test "$(<resumed)" = "$serial"
+test "$(wc -l <calls)" -eq 1
+rm reconnected
+net=false
+recover check "$epoch"
+test "$(wc -l <calls)" -eq 1
+serial=cccccccccccccccccccccccccccccccc
+net=true
+recover check "$epoch"
+test "$(<resumed)" = "$serial"
+test "$(wc -l <calls)" -eq 1
+echo "Verified restart-only recovery, prior pauses, repeat checks, cold RPC and refusal controls."

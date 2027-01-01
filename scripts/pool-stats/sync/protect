@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Install on an existing verified window. A stopped service remains stopped.
+set -euo pipefail
+umask 077
+cd /opt/bitaxe
+test "$(<chain)" = mainnet
+unit=bitaxe-private-sync
+run=/run/$unit
+stop_at=${2:?approved stop epoch}
+[[ $stop_at =~ ^[0-9]{10}$ ]]
+test "$(stat -c '%U:%a' "$run")" = root:755
+install -m 600 /dev/stdin "$run/resume.new"
+if [[ -e $run/resume ]]; then cmp "$run/resume" "$run/resume.new"; fi
+mv "$run/resume.new" "$run/resume"
+if ! systemctl is-active --quiet "$unit-resume.timer"; then
+    bash "$run/resume" arm "$stop_at"
+    systemd-run --quiet --unit="$unit-resume" --on-active=10s --on-unit-active=30s \
+        --timer-property=AccuracySec=1s -p RuntimeMaxSec=100 -p NoNewPrivileges=yes \
+        -p PrivateTmp=yes -p ProtectHome=yes -p ProtectSystem=strict \
+        -p "ReadWritePaths=$run" \
+        /usr/bin/bash "$run/resume" check "$stop_at"
+fi
+systemctl is-active --quiet "$unit-resume.timer"
+systemctl show "$unit-resume.service" -p ExecStart --value |
+    grep -F "argv[]=/usr/bin/bash $run/resume check $stop_at ;" >/dev/null
+printf '{"protected":true,"stopAt":%s}\n' "$stop_at"

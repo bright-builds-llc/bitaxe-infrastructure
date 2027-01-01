@@ -69,6 +69,7 @@ export function inspectParked(input) {
 function inspectHost(
     { stack, resources, instance, firewall, disk, profile, zones, records },
     expectedState,
+    expectedType = "m7i.large",
 ) {
     const ids = stackIds(stack, resources);
     const tag = (name) => named(instance.Tags, "Key", "Value", name);
@@ -76,7 +77,8 @@ function inspectHost(
         instance.InstanceId === ids.Host &&
             tag("Project") === "bitaxe-staging" &&
             tag("BitcoinNetwork") === "mainnet" &&
-            instance.InstanceType === "m7i.large",
+            ["m7i.large", "r7i.xlarge"].includes(expectedType) &&
+            instance.InstanceType === expectedType,
         "host identity",
     );
     requireCheck(
@@ -166,11 +168,13 @@ export function aws(service, action, ...args) {
         { encoding: "utf8", timeout: 45000, env: { ...process.env, AWS_PAGER: "" } },
     );
     requireCheck(response.status === 0, service + " " + action);
+    if (service === "ec2" && action === "modify-instance-attribute" && !response.stdout.trim())
+        return;
     return JSON.parse(response.stdout);
 }
 
 /** Resolve the selected host afresh without exposing it in the public report. */
-export function checkedHost(expectedState) {
+export function checkedHost(expectedState, maybeType) {
     requireCheck(["stopped", "running"].includes(expectedState), "unexpected state");
     const stack = one(
         aws("cloudformation", "describe-stacks", "--stack-name", stackName).Stacks,
@@ -223,6 +227,7 @@ export function checkedHost(expectedState) {
     const report = inspectHost(
         { stack, resources, instance, firewall, disk, profile, zones, records },
         expectedState,
+        maybeType ?? (expectedState === "running" ? instance.InstanceType : "m7i.large"),
     );
     const shutdown = aws(
         "ec2",
@@ -237,7 +242,7 @@ export function checkedHost(expectedState) {
             shutdown.InstanceInitiatedShutdownBehavior?.Value === "stop",
         "guest shutdown behavior",
     );
-    return { id: ids.Host, report: { ...report, guestShutdown: "stop" } };
+    return { id: ids.Host, diskId: disk.VolumeId, report: { ...report, guestShutdown: "stop" } };
 }
 
 /** Check the account's existing tagged alerts before starting a paid window. */

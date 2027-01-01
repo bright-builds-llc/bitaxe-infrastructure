@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Verify the stopped host and retire only the return stack for this window.
+set -euo pipefail
+umask 077
+export AWS_REGION=us-east-2 AWS_DEFAULT_REGION=us-east-2 AWS_PAGER=''
+cd "$(dirname "$0")"
+window=${1:?absolute private return directory required}
+mode=${2:-check}
+[[ $mode == check || $mode == cleanup ]]
+window=$(cd "$window" && pwd -P)
+tasks=$(cd ../../../.codex/tasks && pwd -P)
+[[ $window == "$tasks/"* ]]
+name=$(cat "$window/stack-name")
+[[ $name =~ ^sync-return-[0-9a-f]{16}$ ]]
+stack=$(jq -er .StackId "$window/stack-created.json")
+[[ $stack == arn:aws:cloudformation:us-east-2:*:stack/"$name"/* ]]
+aws cloudformation describe-stacks --stack-name "$stack" >"$window/inspect-stack.json"
+param() {
+    jq -er --arg key "$1" '.Stacks[0].Parameters[]|select(.ParameterKey==$key)|.ParameterValue' "$window/inspect-stack.json"
+}
+host=$(param Host)
+disk=$(param Disk)
+boot=$(param Boot)
+deadline=$(($(param Expires) - 7200))
+jq -e --arg h "$host" --arg d "$disk" --argjson stop "$deadline" \
+    '.id==$h and .diskId==$d and .stopAt==$stop' "$tasks/private-resize-$deadline.json" >/dev/null
+jq -e --arg name "$name" --arg stop "$deadline" '.Stacks[0]|.StackName==$name and
+    any(.Tags[];.Key=="WindowEnd" and .Value==$stop) and
+    any(.Tags[];.Key=="Project" and .Value=="bitaxe-staging")' "$window/inspect-stack.json" >/dev/null
+aws ec2 describe-instances --instance-ids "$host" >"$window/inspect-instance.json"
+jq -e --arg h "$host" --arg d "$disk" --arg boot "$boot" '.Reservations[0].Instances[0] |
+    .InstanceId==$h and .LaunchTime==$boot and .BlockDeviceMappings[0].Ebs.VolumeId==$d and
+    any(.Tags[];.Key=="BitcoinNetwork" and .Value=="mainnet") and
+    any(.Tags[];.Key=="Project" and .Value=="bitaxe-staging")' "$window/inspect-instance.json" >/dev/null
+aws ec2 describe-volumes --volume-ids "$disk" | jq -e --arg h "$host" '.Volumes[0] |
+    .Encrypted and .Size==200 and .State=="in-use" and .Attachments[0].InstanceId==$h' >/dev/null
+jq -c '.Reservations[0].Instances[0]|{state:.State.Name,instanceType:.InstanceType,retainedDisk:true,
+    guestShutdown:(.StateReason.Code=="Client.InstanceInitiatedShutdown")}' "$window/inspect-instance.json"
+state=$(jq -r '.Reservations[0].Instances[0].State.Name' "$window/inspect-instance.json")
+if [[ $state == stopped ]]; then
+    aws ec2 get-console-output --instance-id "$host" --latest | python3 -B completion.py "$deadline"
+fi
+if [[ $mode == cleanup ]]; then
+    [[ $state == stopped ]]
+    test "$(jq -r '.Reservations[0].Instances[0].InstanceType' "$window/inspect-instance.json")" = m7i.large
+    aws cloudformation list-stack-resources --stack-name "$stack" |
+        jq -e '[.StackResourceSummaries[].LogicalResourceId]|sort==["AllowEvent","OnStop","Return","ReturnRole"]' >/dev/null
+    aws cloudformation delete-stack --stack-name "$stack"
+    aws cloudformation wait stack-delete-complete --stack-name "$stack"
+    echo "Temporary event rule, function, invocation permission and role removed."
+fi

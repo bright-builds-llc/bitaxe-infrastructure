@@ -37,7 +37,7 @@ test("a private window starts, reports and stops without publishing DNS", (t) =>
             args[0] === "stop" ? "stopped" : "main",
         );
     }
-    assert.equal((events().match(/ssm send-command/g) ?? []).length, 4);
+    assert.equal((events().match(/ssm send-command/g) ?? []).length, 5);
     assert.doesNotMatch(events(), /change-resource|terminate-instances/);
 });
 

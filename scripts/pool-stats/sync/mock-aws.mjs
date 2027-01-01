@@ -67,7 +67,7 @@ else if (["ec2 start-instances", "ec2 stop-instances"].includes(name)) {
     assert.equal(arg("--instance-ids"), id);
     assert.equal(arg("--document-name"), "AWS-RunShellScript");
     const script = JSON.parse(arg("--parameters")).commands[0];
-    const command = script.match(/' sync-core (start 3|status|monitor|stop) <</);
+    const command = script.match(/' sync-core (start 3|status|monitor|protect 1798917069|stop) <</);
     assert.ok(command);
     writeFileSync("command", command[1]);
     output({ Command: { CommandId: "private-command" } });
@@ -75,24 +75,26 @@ else if (["ec2 start-instances", "ec2 stop-instances"].includes(name)) {
     assert.equal(arg("--instance-id"), id);
     const action = readFileSync("command", "utf8");
     const info =
-        action === "stop"
-            ? { stopped: true }
-            : {
-                  chain: "main",
-                  blocks: 1,
-                  headers: 10,
-                  initialDownload: true,
-                  progress: 0.1,
-                  tipTime: 10,
-                  outbound: 3,
-                  freeMiB: 120000,
-                  observedAt: 20,
-                  stopAt: 1000,
-                  preHeaders: 0,
-                  storedBytes: 1,
-                  receivedBytes: 2,
-                  sentBytes: 3,
-              };
+        action === "protect 1798917069"
+            ? { protected: true, stopAt: 1798917069 }
+            : action === "stop"
+              ? { stopped: true }
+              : {
+                    chain: "main",
+                    blocks: 1,
+                    headers: 10,
+                    initialDownload: true,
+                    progress: 0.1,
+                    tipTime: 10,
+                    outbound: 3,
+                    freeMiB: 120000,
+                    observedAt: 20,
+                    stopAt: 1798917069,
+                    preHeaders: 0,
+                    storedBytes: 1,
+                    receivedBytes: 2,
+                    sentBytes: 3,
+                };
     output({
         CommandInvocations: [
             {

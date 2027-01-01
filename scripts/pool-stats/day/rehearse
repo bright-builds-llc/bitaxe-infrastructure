@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Offline only. Do not supply a live data source, key or AWS environment.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+mkdir -p ../../../.codex/tasks
+window=$(mktemp -d ../../../.codex/tasks/day-fixture.XXXXXXXX)
+window=$(cd "$window" && pwd -P)
+echo "Offline fixture directory under .codex/tasks/$(basename "$window")"
+node offline.mjs "$window/data"
+if node ../compare-day.mjs "$window/data/host.json" "$window/data/edge.json" 2>"$window/rejection.log"; then
+    echo "A simulated result passed as live evidence." >&2
+    exit 1
+fi
+grep -q '^Daily comparison failed' "$window/rejection.log"
+(cd ../../../../degen-pool-web && bun mainnet-fixture-proof.ts "$window/data/bundle.json")

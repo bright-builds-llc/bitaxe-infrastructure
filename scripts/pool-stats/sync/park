@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Arm within an existing verified window only. Independent of the deadline timer.
+set -euo pipefail
+umask 077
+cd /opt/bitaxe
+unit=bitaxe-private-sync
+run=/run/$unit
+cli=/opt/bitaxe/runtime/bitcoin-31.1/bin/bitcoin-cli
+stop_at=${2:?original stop epoch}
+test "$(stat -c '%U:%a' "$run")" = root:755
+# shellcheck source=resume
+source "$run/resume"
+verify_window "$stop_at"
+verify_process
+systemctl is-active --quiet "$unit-resume.timer"
+systemctl is-active --quiet "$unit-observe.timer"
+test "$(invocation)" = "$(<"$run/resumed")"
+test "$(bash "$run/probe" status | jq -er '.performance.cacheMiB')" = 8192
+install -m 600 /dev/stdin "$run/finish.new"
+if [[ -e $run/finish ]] && ! cmp -s "$run/finish" "$run/finish.new"; then
+    test "$(sha256sum "$run/finish" | cut -d' ' -f1)" = 47d5e18f15a74044f0b5f10853836b6d3f202e76d4b2a1376da79e326b29f019
+fi
+mv "$run/finish.new" "$run/finish"
+if ! systemctl is-active --quiet "$unit-finish.timer"; then
+    systemd-run --quiet --unit="$unit-finish" --on-active=20s --on-unit-active=5min \
+        --timer-property=AccuracySec=1s -p RuntimeMaxSec=450 -p NoNewPrivileges=yes \
+        -p PrivateTmp=yes -p ProtectHome=yes -p ProtectSystem=strict \
+        -p StandardOutput=journal+console -p StandardError=journal \
+        -p "ReadWritePaths=$run /opt/bitaxe/runtime" \
+        /usr/bin/bash "$run/finish" "$stop_at"
+fi
+systemctl is-active --quiet "$unit-finish.timer"
+systemctl show "$unit-finish.service" -p ExecStart --value |
+    grep -F "argv[]=/usr/bin/bash $run/finish $stop_at ;" >/dev/null
+printf '{"armed":true,"stopAt":%s}\n' "$stop_at"

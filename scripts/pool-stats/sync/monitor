@@ -12,7 +12,10 @@ test "$(stat -c '%U:%a' "$run")" = root:755
 install -m 600 /dev/stdin "$run/probe.new"
 if [[ -e $run/probe ]] && ! cmp -s "$run/probe" "$run/probe.new"; then
     # Only upgrade the original, verified observer. Do not replace local edits.
-    test "$(sha256sum "$run/probe" | cut -d' ' -f1)" = f0884530ea9884d3be5c28f51ed61b9cf2118ad16ea638247055d08655b2c76d
+    case "$(sha256sum "$run/probe" | cut -d' ' -f1)" in
+    f0884530ea9884d3be5c28f51ed61b9cf2118ad16ea638247055d08655b2c76d | 5714f845786932a387918f8233f5cf0c525f980d75c3b109068ed7e30ea6edc4) ;;
+    *) exit 1 ;;
+    esac
 fi
 mv "$run/probe.new" "$run/probe"
 if ! systemctl is-active --quiet "$unit-observe.timer"; then

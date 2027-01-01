@@ -23,6 +23,7 @@ systemctl() {
 source <(sed -n '/^arm_deadline() {$/,/^}$/p' guest)
 reported=1798917069
 arm_deadline 72
+arm_deadline until 1798917069
 reported=1798956179
 if arm_deadline 72; then exit 1; fi
 echo 'Fixed UTC shutdown and rejection of a shifted deadline verified.'

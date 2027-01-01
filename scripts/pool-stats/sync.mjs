@@ -3,11 +3,17 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { measureInterval } from "./sync-performance.mjs";
 import { estimate } from "./sync-eta.mjs";
 import { aws, checkBudget, checkedHost } from "./parked.mjs";
 
 function check(ok, message) {
     if (!ok) throw new Error(message);
+}
+
+function approvedStop(value) {
+    check(/^[1-9][0-9]{9}$/.test(value), "Expected approved UTC stop epoch");
+    return Number(value);
 }
 
 function duration(value) {
@@ -17,18 +23,47 @@ function duration(value) {
 
 /** Package only checked-in guest code and policy, never operator-provided shell text. */
 export function guestCommand(action, hours) {
-    check(["start", "status", "estimate", "monitor", "stop"].includes(action), "Unknown operation");
+    check(
+        [
+            "start",
+            "status",
+            "estimate",
+            "monitor",
+            "park",
+            "protect",
+            "stop",
+            "accelerated",
+            "baseline",
+        ].includes(action),
+        "Unknown operation",
+    );
     const read = (name) => readFileSync(new URL("./sync/" + name, import.meta.url), "utf8");
     const scripts = {
         status: "probe",
         estimate: "estimate",
         monitor: "monitor",
+        protect: "protect",
+        park: "park",
         start: "guest",
+        accelerated: "guest",
+        baseline: "guest",
         stop: "guest",
     };
     const guest = read(scripts[action]);
-    const config = action === "monitor" ? read("probe") : read("bitcoin.conf");
-    const args = action === "start" ? "start " + duration(hours) : action;
+    const config =
+        action === "monitor"
+            ? read("probe")
+            : action === "protect"
+              ? read("resume")
+              : action === "park"
+                ? read("finish")
+                : read("bitcoin.conf");
+    const args =
+        action === "start"
+            ? "start " + duration(hours)
+            : ["park", "protect", "accelerated", "baseline"].includes(action)
+              ? action + " " + approvedStop(hours)
+              : action;
     return (
         "bash -c '" +
         guest.replaceAll("'", "'\\''") +
@@ -66,6 +101,23 @@ export function progressReport(value) {
         ) && stopAt > observedAt,
         "Invalid monitor values",
     );
+    const performance = {};
+    if (value.performance !== undefined) {
+        for (const key of [
+            "cpuTicks",
+            "busyTicks",
+            "waitTicks",
+            "availableMiB",
+            "coreRssMiB",
+            "readBytes",
+            "writeBytes",
+            "cacheMiB",
+        ]) {
+            const metric = value.performance[key];
+            check(Number.isSafeInteger(metric) && metric >= 0, "Invalid resource measurement");
+            performance[key] = metric;
+        }
+    }
     let phase = "validating-blocks";
     if (!summary.outbound) phase = "waiting-for-peers";
     else if (!summary.headers) phase = preHeaders ? "header-presync" : "waiting-for-headers";
@@ -74,6 +126,7 @@ export function progressReport(value) {
         phase = Math.abs(observedAt - summary.tipTime) > 7200 ? "check-tip" : "at-reported-tip";
     return {
         ...summary,
+        ...(value.performance ? { performance } : {}),
         phase,
         observedAt,
         stopAt,
@@ -149,27 +202,50 @@ async function wait(id, state) {
     }, 120);
 }
 
-const cloud = { checkBudget, checkedHost, move, wait, runGuest };
+export const cloud = { checkBudget, checkedHost, move, wait, runGuest };
+
+export async function protect(platform, id, stopAt) {
+    const deadline = approvedStop(stopAt);
+    const result = await platform.runGuest(id, "protect", String(deadline));
+    check(result.protected === true && result.stopAt === deadline, "Recovery timer mismatch");
+    return { protected: true, stopAt: deadline };
+}
 
 /** Operate only on the mainnet staging host. No mutation without an explicit action. */
 export async function sync(args, platform = cloud) {
     const [action = "plan", hours] = args;
     check(
-        ["plan", "start", "status", "estimate", "monitor", "stop"].includes(action),
+        ["plan", "start", "status", "estimate", "monitor", "park", "protect", "stop"].includes(
+            action,
+        ),
         "Unknown operation",
     );
     if (action === "start") {
         check(args.length === 2, "Expected duration");
         duration(hours);
+    } else if (action === "protect" || action === "park") {
+        check(args.length === 2, "Missing approved deadline");
+        approvedStop(hours);
     } else check(args.length <= 1, "Unexpected arguments");
     if (action === "plan" || action === "start") platform.checkBudget();
     const required = action === "plan" || action === "start" ? "stopped" : "running";
     const { id, report } = platform.checkedHost(required);
     if (action === "plan") return { ...report, budgetAlertsVerified: true };
+    if (action === "park") {
+        check(report.instanceType === "r7i.xlarge", "Expected accelerated instance");
+        const stopAt = approvedStop(hours);
+        const result = await platform.runGuest(id, action, String(stopAt));
+        check(result.armed === true && result.stopAt === stopAt, "Early stop timer mismatch");
+        return { armed: true, stopAt };
+    }
+    if (action === "protect") return protect(platform, id, hours);
     if (action === "estimate") {
-        const { current, history } = await platform.runGuest(id, action);
+        const { current, history, maybeBaseline } = await platform.runGuest(id, action);
         const node = progressReport(current);
-        return { ...node, ...estimate(node, history) };
+        const maybeInterval = maybeBaseline
+            ? measureInterval(progressReport(maybeBaseline), node)
+            : undefined;
+        return { ...node, ...estimate(node, history), maybeInterval };
     }
     if (action === "status" || action === "monitor")
         return progressReport(await platform.runGuest(id, action));
@@ -185,9 +261,11 @@ export async function sync(args, platform = cloud) {
     check(platform.move("start", id) === "stopped", "Concurrent start");
     try {
         await platform.wait(id, "running");
-        check(platform.checkedHost("running").id === id, "Host replaced");
-        const result = reading(await platform.runGuest(id, "start", hours));
-        return { ...result, windowHours: Number(hours) };
+        check(platform.checkedHost("running", "m7i.large").id === id, "Host replaced");
+        const result = await platform.runGuest(id, "start", hours);
+        const current = reading(result);
+        const recovery = await protect(platform, id, result.stopAt);
+        return { ...current, ...recovery, windowHours: Number(hours) };
     } catch (error) {
         platform.move("stop", id);
         await platform.wait(id, "stopped");
