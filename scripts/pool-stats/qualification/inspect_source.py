@@ -6,15 +6,16 @@ import sys
 from pathlib import Path
 from subprocess import SubprocessError
 
-from policy import Limits, Refused, check_layout, inspect_profile, read_private, require
+from policy import (
+    Limits,
+    Refused,
+    check_layout,
+    inspect_profile,
+    private_json,
+    require,
+    reviewed_config,
+)
 from runtime import observe_source
-
-
-def verify_review(config, approved):
-    fingerprint = hashlib.sha256(read_private(config, 65536)).hexdigest()
-    require(fingerprint == approved["configSha256"], "different reviewed profile")
-    require(approved["network"] == "mainnet", "reviewed network")
-    return Limits(approved["minimum"], approved["initial"], approved["maximum"])
 
 
 def check_binary(binary, digest):
@@ -34,7 +35,8 @@ def check_binary(binary, digest):
 def inspect(approval, pids):
     config = Path(approval["config"])
     export = Path(approval["export"])
-    limits = verify_review(config, approval)
+    reviewed_config(config, approval)
+    limits = Limits(approval["minimum"], approval["initial"], approval["maximum"])
     binaries = []
     for key in ("pool", "core"):
         binary = Path(approval[key]["path"])
@@ -52,14 +54,14 @@ def inspect(approval, pids):
     observe_source(
         int(pids[0]), int(pids[1]), *binaries, config, export, "mainnet", limits
     )
-    verify_review(config, approval)
+    reviewed_config(config, approval)
     return "closed-runtime"
 
 
 def main():
     try:
         _, review, *pids = sys.argv
-        approval = json.loads(read_private(Path(review), 16384))
+        approval = private_json(Path(review))
         phase = inspect(approval, pids)
     except Refused as error:
         sys.exit("Private source refused at " + str(error))

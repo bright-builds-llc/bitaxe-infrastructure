@@ -16,7 +16,7 @@ jobs:
       - name: Check private source qualification
         working-directory: scripts/pool-stats/qualification
         run: |
-          shellcheck build rehearse session local-core core-readiness
+          shellcheck build rehearse session local-core core-readiness payout-core
           shellcheck -x -P ../sync ../sync/probe-test
           ../sync/probe-test
           shellcheck ../sync/deadline-test
@@ -27,7 +27,7 @@ jobs:
           ../sync/finish-test
           shellcheck ../return/{deploy,verify}
           python3 -B -m unittest discover -s ../return
-          python3 -B -m unittest test_policy
+          python3 -B -m unittest test_policy test_payout
           node --test readiness.test.mjs
       - name: Check private hosted statistics rehearsal
         working-directory: scripts/pool-stats/hosted

@@ -3,12 +3,16 @@
 A successful inspection covers one candidate. No function starts a live pool.
 """
 
+import hashlib
+import json
 import os
 import re
 import stat
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+SERVICE_BPS = 210
 
 
 class Refused(ValueError):
@@ -57,6 +61,23 @@ def read_private(file, size):
         return content
 
 
+def unique_fields(pairs):
+    require(len(dict(pairs)) == len(pairs), "duplicate input field")
+    return dict(pairs)
+
+
+def private_json(file):
+    return json.loads(read_private(file, 16384), object_pairs_hook=unique_fields)
+
+
+def reviewed_config(config, approved):
+    contents = read_private(config, 65536)
+    fingerprint = hashlib.sha256(contents).hexdigest()
+    require(fingerprint == approved["configSha256"], "different reviewed profile")
+    require(approved["network"] == "mainnet", "reviewed network")
+    return contents
+
+
 def local_port(address, scheme):
     matched = re.fullmatch(
         scheme + r"://127\.0\.0\.1:([0-9]+)" + ("/?" if scheme == "http" else ""),
@@ -66,26 +87,14 @@ def local_port(address, scheme):
     return int(matched[1])
 
 
-def inspect_profile(config, export, network, expected, env):
-    """Check the effective profile. Do not infer isolation from the export label."""
-    require(network in ("mainnet", "regtest"), "network")
-    cfg = tomllib.loads(read_private(config, 65536).decode())
-    pool, api = cfg["stratum"], cfg["api"]
-    require(pool["network"] == ("main" if network == "mainnet" else "regtest"), "chain")
+def check_payout(pool):
+    """Require the ordinary solo v1 settings before resolving destinations."""
     require(pool["mode"] == "hydrapool" and pool["solo_split"] is True, "solo mode")
-    require(
-        pool["regtest_scaled_difficulty"] is False
-        and pool["ignore_difficulty"] is False
-        and type(pool.get("difficulty_multiplier", 1)) in (int, float)
-        and pool.get("difficulty_multiplier", 1) == 1.0,
-        "difficulty bypass",
-    )
-    require(pool.get("require_job_admission", False) is False, "Gate admission")
     require(
         not {"donation", "donation_address", "miner_address"} & pool.keys(),
         "additional payout settings",
     )
-    require(type(pool["fee"]) is int and pool["fee"] == 210, "payout split")
+    require(type(pool["fee"]) is int and pool["fee"] == SERVICE_BPS, "payout split")
     require(
         pool["bootstrap_address"] == pool["solo_address"]
         and pool["fee_address"] != pool["solo_address"]
@@ -97,6 +106,23 @@ def inspect_profile(config, export, network, expected, env):
         ),
         "payout configuration",
     )
+
+
+def inspect_profile(config, export, network, expected, env):
+    """Check the effective profile. Do not infer isolation from the export label."""
+    require(network in ("mainnet", "regtest"), "network")
+    cfg = tomllib.loads(read_private(config, 65536).decode())
+    pool, api = cfg["stratum"], cfg["api"]
+    require(pool["network"] == ("main" if network == "mainnet" else "regtest"), "chain")
+    require(
+        pool["regtest_scaled_difficulty"] is False
+        and pool["ignore_difficulty"] is False
+        and type(pool.get("difficulty_multiplier", 1)) in (int, float)
+        and pool.get("difficulty_multiplier", 1) == 1.0,
+        "difficulty bypass",
+    )
+    require(pool.get("require_job_admission", False) is False, "Gate admission")
+    check_payout(pool)
     require(pool["hostname"] == api["hostname"] == "127.0.0.1", "listener bind")
     require(cfg["network"]["dial_peers"] == [], "unexpected peers")
     listen = cfg["network"]["listen_address"]

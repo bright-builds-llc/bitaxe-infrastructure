@@ -32,9 +32,33 @@ Keep inputs private. The check trusts the review file. A digest is not approval,
 
 These are point-in-time checks before admission. They do not guarantee future routing or qualify a restored store. Repeat on the intended host. Require separately reviewed ingress, continuing isolation, independent payout verification and the [full-day comparison](../README.md#compare-a-private-day-before-public-cutover) before a public launch.
 
-## 3. Reproduce without AWS
+## 3. Check the v1 payout offline
 
-Use `python3 -B -m unittest test_policy` and `node --test readiness.test.mjs` in this directory. The tests include synthetic configuration values only.
+The operator approved the 97.9% miner and 2.1% service split on 1 January 2027, including transaction fees. Destination approval is separate. Use this check alongside the source inspection above. It never starts the pool or contacts the AWS node.
+
+Use a trusted local Docker daemon at `/var/run/docker.sock` with the Linux amd64 `ubuntu:noble` image already present. The helper uses the x86-64 Linux Bitcoin Core 31.1 tarball pinned in `scripts/staging/prepare`. It checks the archive digest inside a temporary container with networking disabled, runs Core at genesis without a wallet and sends addresses and transaction bytes over standard input. No wallet files or operator configuration are mounted.
+
+Keep all review inputs outside Git in an owner-only directory. Use absolute paths to regular files with mode 0600. Never supply keys or recovery words.
+
+1. Review the exact TOML and record its `config` path, `configSha256` and `network` in the review JSON described above. Only these three fields are used here. The full source check also requires the other fields.
+1. Independently verify each receive address on the controlling wallet. Prepare a separate JSON object containing exactly `policy` (the string `degen-pool-v1`), `fee_address` and `bootstrap_address` from the wallet review. Copying these values from the TOML defeats the comparison. The TOML's `solo_address` must equal `bootstrap_address`.
+1. Run the destination check from this directory. Require the `destinations` verdict and record the decision privately. Core checks validity and distinct output scripts. It cannot establish ownership.
+
+```bash
+python3 -B review_payout.py "$CORE_ARCHIVE" "$REVIEW_JSON" "$DESTINATIONS_JSON"
+```
+
+During a separately authorized closed rehearsal, capture the complete serialized coinbase from the miner's job as one line of hex. Create a copy of the independent destination record with two additional fields. Set `miner_address` to the controlled worker's own distinct address and `rewardSats` to the integer `coinbasevalue` from the independently matched Core template. Deriving the expected total from the transaction under test would hide underpayment.
+
+```bash
+python3 -B review_payout.py "$CORE_ARCHIVE" "$REVIEW_JSON" "$JOB_EXPECTATIONS_JSON" "$COINBASE_HEX_FILE"
+```
+
+Require the `coinbase-payouts` verdict. The first two outputs must pay the worker and service, in that order. The service receives the floor of total satoshis times 210 divided by 10,000. The worker receives the remainder. Only two or three additional zero-value OP_RETURN outputs are allowed. This checks payout accounting for the supplied transaction. Template identity, commitment contents, block validity, runtime identity and authorization require separate checks. A failure stops the review. Neither verdict authorizes hashing or deployment.
+
+## 4. Reproduce without AWS
+
+Use `python3 -B -m unittest test_policy test_payout` and `node --test readiness.test.mjs` in this directory. The tests include synthetic configuration values only. Set `PAYOUT_TEST_CORE` to the pinned archive path to include the two local Docker integration tests. CI runs the unit tests without the archive.
 
 Run `./rehearse` from a non-root operator account with the pinned sibling revisions, Docker, curl, shasum and Git. The builder uses a temporary 7 GiB memory filesystem inside a container limited to 14 GiB. It fetches dependencies and compiles the locked Hydrapool revision. The separate non-root test runtime has no external network, a read-only root filesystem and disposable state. The operator's AWS credentials and live wallets are never mounted.
 

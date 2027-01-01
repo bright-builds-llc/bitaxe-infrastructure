@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Called only by review_payout.py inside a disposable container.
+set -euo pipefail
+umask 077
+test "$(wc -l </proc/net/route)" -eq 1
+export HOME=/tmp
+cd /tmp
+digest=b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e
+printf '%s  /core.tar.gz\n' "$digest" | sha256sum -c --status
+tar xzf /core.tar.gz bitcoin-31.1/bin/{bitcoind,bitcoin-cli}
+bin=/tmp/bitcoin-31.1/bin
+args=(-datadir=/tmp -conf=/bitcoin.conf)
+"$bin/bitcoind" "${args[@]}" -nosettings -daemonwait -printtoconsole=0 </dev/null >/dev/null
+rpc() {
+    "$bin/bitcoin-cli" "${args[@]}" "$@"
+}
+trap 'rpc stop >/dev/null' EXIT
+grep -Eq '"chain": *"main"' <<<"$(rpc getblockchaininfo)"
+grep -Eq '"networkactive": *false' <<<"$(rpc getnetworkinfo)"
+printf '['
+separator=''
+for method in "$@"; do
+    case $method in
+    validateaddress | decoderawtransaction) ;;
+    *) exit 2 ;;
+    esac
+    IFS= read -r value
+    printf '%s' "$separator"
+    rpc -stdin "$method" <<<"$value"
+    separator=,
+done
+printf ']\n'
