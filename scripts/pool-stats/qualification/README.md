@@ -26,7 +26,7 @@ Use absolute paths outside Git. Prepare a private JSON file with mode 0600 and p
 
 Review both `pool.toml.disabled` and `bitcoin.conf.disabled`. The draft keeps Core networking and wallet support off, adds one local block notification endpoint and disables share-chain peer discovery. The renderer leaves the sync-only configuration unchanged. A successful run writes `candidate.json` last with both file hashes, `reviewed: false` and `activation: false`. Treat any incomplete directory as unusable. Rebuild under a fresh name. The hashes describe the draft and cannot substitute for independent approval.
 
-Before any handoff, check the draft TOML against a separate wallet record using section 4. Bind the review to the exact bytes. An independently authorized installation must preserve those bytes, use a fresh state directory, verify both release binaries and repeat section 3 on the host. No transfer, service installation, power management or mining admission is included in this command.
+Before any handoff, check the draft TOML against a separate wallet record using section 4. Bind the review to the exact bytes. An independently authorized installation must preserve those bytes, use a fresh state directory, verify both release binaries and repeat section 3 on the host. For the next step see the [private installation and rollback rehearsal](WINDOW.md). Remote transfer, host activation and mining admission remain separate.
 
 ## 3. Check the profile and closed runtime
 
@@ -76,7 +76,7 @@ Require the `coinbase-payouts` verdict. The first two outputs must pay the worke
 
 ## 5. Reproduce without AWS
 
-Use `python3 -B -m unittest test_policy test_payout test_deployment` and `node --test readiness.test.mjs` in this directory. The tests include synthetic configuration values only. Set `PAYOUT_TEST_CORE` to the pinned archive path to include the local Docker integration tests. CI runs the unit tests without the archive.
+Use `python3 -B -m unittest test_policy test_payout test_deployment test_window` and `node --test readiness.test.mjs` in this directory. The tests include synthetic configuration values only. Set `PAYOUT_TEST_CORE` to the pinned archive path to include the local Docker integration tests. CI runs the unit tests without the archive.
 
 Run `./rehearse` from a non-root operator account with the pinned sibling revisions, Docker, curl, shasum and Git. The builder uses a temporary 7 GiB memory filesystem inside a container limited to 14 GiB. It fetches dependencies and compiles the locked Hydrapool revision. The separate non-root test runtime has no external network, a read-only root filesystem and disposable state. The operator's AWS credentials and live wallets are never mounted.
 

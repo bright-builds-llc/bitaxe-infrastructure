@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Reuse the local build from qualification/rehearse. No pull, AWS, host service or real state.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+test "$(id -u)" != 0
+test "$#" = 1
+work=$(cd "$1" && pwd -P)
+runtime=$(<"$work/runtime-id")
+[[ $runtime =~ ^sha256:[0-9a-f]{64}$ ]]
+for file in core.tar.gz hydrapool; do
+    [[ -f $work/out/$file && ! -L $work/out/$file ]]
+done
+docker --host=unix:///var/run/docker.sock run --rm --pull never --network none --read-only \
+    --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+    --tmpfs /tmp:rw,exec,nosuid,nodev,size=768m --pids-limit 128 \
+    -v "$work/out/core.tar.gz:/verified/core.tar.gz:ro" \
+    -v "$work/out/hydrapool:/verified/hydrapool:ro" \
+    -v "$PWD:/qualification:ro" -v "$PWD/../sync/bitcoin.conf:/sync/bitcoin.conf:ro" \
+    "$runtime" python3 -B /qualification/rehearse_window.py

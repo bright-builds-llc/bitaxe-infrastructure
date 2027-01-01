@@ -43,6 +43,11 @@ def write_private(file, data):
         stream.write(data)
 
 
+def node_config():
+    """Use the isolated node profile for both rendering and installation."""
+    return (HERE.parent / "sync/bitcoin.conf").read_bytes() + f"\n{ZMQ}\n".encode()
+
+
 def prepare(plan_file, output):
     """Build a fresh local draft. The manifest records integrity, never approval."""
     parent = output.parent
@@ -61,7 +66,7 @@ def prepare(plan_file, output):
         require(not any((p / ".git").exists() for p in file.parents), "repository path")
     plan = private_json(plan_file)
     pool = render(plan)
-    core = (HERE.parent / "sync/bitcoin.conf").read_bytes() + f"\n{ZMQ}\n".encode()
+    core = node_config()
     limits = Limits(plan["minimum"], plan["initial"], plan["maximum"])
     root = Path(plan["root"])
     candidate = parse_profile(pool, root / "export", "mainnet", limits, {})
