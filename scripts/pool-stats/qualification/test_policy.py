@@ -22,6 +22,7 @@ PROFILE = """
 [network]
 listen_address = ""
 dial_peers = []
+dns_seed = false
 [store]
 path = "{root}/store"
 [stratum]
@@ -126,6 +127,9 @@ class CandidateChecks(unittest.TestCase):
             ("127.0.0.1", "0.0.0.0"),
             ("fee = 210", "fee = 210\ndonation = 10"),
             ("fee = 210", "fee = 210\nrequire_job_admission = true"),
+            ("dns_seed = false", ""),
+            ("dns_seed = false", "dns_seed = true"),
+            ("dns_seed = false", 'dns_seed = false\nexternal_address = "example"'),
             ("dial_peers = []", 'dial_peers = ["unknown"]'),
             ('listen_address = ""', 'listen_address = "/ip4/127.0.0.1/tcp/3845"'),
             ("8332", "18443"),

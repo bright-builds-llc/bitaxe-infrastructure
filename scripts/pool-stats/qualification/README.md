@@ -10,7 +10,25 @@ An independent comparison requires a fresh, separately trusted view of the mainn
 
 The proposed private profile requires a recent matching tip, completed initial download, pruning, outbound peers, no inbound peers, at least 16 GiB free, one local hash-block notification at port 28332 and no legacy staging sockets. The sync-only host intentionally has no pool ZMQ feed. Do not reconfigure the running node, disable shared listeners or open ingress to make the preflight pass. Plan a dedicated environment and approved handoff first.
 
-## 2. Check the profile and closed runtime
+## 2. Prepare a disabled deployment draft
+
+Run `python3 -B prepare_deployment.py "$PLAN_JSON" "$NEW_DIRECTORY"` here on the operator's machine. This writes files locally. It never calls AWS, contacts a node, starts a service, generates credentials or approves a release.
+
+Use absolute paths outside Git. Prepare a private JSON file with mode 0600 and pick a new output directory under an existing owner-only directory with mode 0700. The plan accepts exactly these fields.
+
+| Field                              | Purpose                                                                                                                                                                                 |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`                           | Use `degen-pool-v1` for the approved 210 basis point split including transaction fees.                                                                                                  |
+| `root`                             | Intended absolute Linux state directory. Use only letters, digits, underscores, hyphens and single slashes. The draft reserves distinct children named `store`, `metrics` and `export`. |
+| `fee_address`, `bootstrap_address` | Proposed distinct receiving destinations. Never include key material. The renderer checks syntax only.                                                                                  |
+| `stratumPort`, `apiPort`           | Explicit distinct loopback ports outside the staging and Core ports.                                                                                                                    |
+| `minimum`, `initial`, `maximum`    | Explicit positive integer difficulty bounds in ascending order. No fixture settings are assumed for deployment.                                                                         |
+
+Review both `pool.toml.disabled` and `bitcoin.conf.disabled`. The draft keeps Core networking and wallet support off, adds one local block notification endpoint and disables share-chain peer discovery. The renderer leaves the sync-only configuration unchanged. A successful run writes `candidate.json` last with both file hashes, `reviewed: false` and `activation: false`. Treat any incomplete directory as unusable. Rebuild under a fresh name. The hashes describe the draft and cannot substitute for independent approval.
+
+Before any handoff, check the draft TOML against a separate wallet record using section 4. Bind the review to the exact bytes. An independently authorized installation must preserve those bytes, use a fresh state directory, verify both release binaries and repeat section 3 on the host. No transfer, service installation, power management or mining admission is included in this command.
+
+## 3. Check the profile and closed runtime
 
 Use Python 3.11 or later on Linux. Run under the service identity with permission to read its own private files, inspect both processes via procfs and see their TCP socket owners with `ss`. Use a dedicated process and network namespace or equivalently isolated host. An uninspectable listener fails the check.
 
@@ -32,7 +50,7 @@ Keep inputs private. The check trusts the review file. A digest is not approval,
 
 These are point-in-time checks before admission. They do not guarantee future routing or qualify a restored store. Repeat on the intended host. Require separately reviewed ingress, continuing isolation, independent payout verification and the [full-day comparison](../README.md#compare-a-private-day-before-public-cutover) before a public launch.
 
-## 3. Check the v1 payout offline
+## 4. Check the v1 payout offline
 
 The operator approved the 97.9% miner and 2.1% service split on 1 January 2027, including transaction fees. Destination approval is separate. Use this check alongside the source inspection above. It never starts the pool or contacts the AWS node.
 
@@ -40,7 +58,7 @@ Use a trusted local Docker daemon at `/var/run/docker.sock` with the Linux amd64
 
 Keep all review inputs outside Git in an owner-only directory. Use absolute paths to regular files with mode 0600. Never supply keys or recovery words.
 
-1. Review the exact TOML and record its `config` path, `configSha256` and `network` in the review JSON described above. Only these three fields are used here. The full source check also requires the other fields.
+1. Review the exact TOML and record its `config` path, `configSha256` and `network` in the review JSON described in section 3. Only these three fields are used here. The full source check also requires the other fields.
 1. Independently verify each receive address on the controlling wallet. Prepare a separate JSON object containing exactly `policy` (the string `degen-pool-v1`), `fee_address` and `bootstrap_address` from the wallet review. Copying these values from the TOML defeats the comparison. The TOML's `solo_address` must equal `bootstrap_address`.
 1. Run the destination check from this directory. Require the `destinations` verdict and record the decision privately. Core checks validity and distinct output scripts. It cannot establish ownership.
 
@@ -56,9 +74,9 @@ python3 -B review_payout.py "$CORE_ARCHIVE" "$REVIEW_JSON" "$JOB_EXPECTATIONS_JS
 
 Require the `coinbase-payouts` verdict. The first two outputs must pay the worker and service, in that order. The service receives the floor of total satoshis times 210 divided by 10,000. The worker receives the remainder. Only two or three additional zero-value OP_RETURN outputs are allowed. This checks payout accounting for the supplied transaction. Template identity, commitment contents, block validity, runtime identity and authorization require separate checks. A failure stops the review. Neither verdict authorizes hashing or deployment.
 
-## 4. Reproduce without AWS
+## 5. Reproduce without AWS
 
-Use `python3 -B -m unittest test_policy test_payout` and `node --test readiness.test.mjs` in this directory. The tests include synthetic configuration values only. Set `PAYOUT_TEST_CORE` to the pinned archive path to include the two local Docker integration tests. CI runs the unit tests without the archive.
+Use `python3 -B -m unittest test_policy test_payout test_deployment` and `node --test readiness.test.mjs` in this directory. The tests include synthetic configuration values only. Set `PAYOUT_TEST_CORE` to the pinned archive path to include the local Docker integration tests. CI runs the unit tests without the archive.
 
 Run `./rehearse` from a non-root operator account with the pinned sibling revisions, Docker, curl, shasum and Git. The builder uses a temporary 7 GiB memory filesystem inside a container limited to 14 GiB. It fetches dependencies and compiles the locked Hydrapool revision. The separate non-root test runtime has no external network, a read-only root filesystem and disposable state. The operator's AWS credentials and live wallets are never mounted.
 

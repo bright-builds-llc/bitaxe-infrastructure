@@ -27,7 +27,7 @@ jobs:
           ../sync/finish-test
           shellcheck ../return/{deploy,verify}
           python3 -B -m unittest discover -s ../return
-          python3 -B -m unittest test_policy test_payout
+          python3 -B -m unittest test_policy test_payout test_deployment
           node --test readiness.test.mjs
       - name: Check private hosted statistics rehearsal
         working-directory: scripts/pool-stats/hosted

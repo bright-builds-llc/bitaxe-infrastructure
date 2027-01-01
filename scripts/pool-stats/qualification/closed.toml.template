@@ -1,0 +1,55 @@
+# Private ordinary solo qualification. Runtime credentials are supplied separately.
+[network]
+listen_address = ""
+dial_peers = []
+dns_seed = false
+max_pending_incoming = 10
+max_pending_outgoing = 10
+max_established_incoming = 10
+max_established_outgoing = 10
+max_established_per_peer = 1
+max_workbase_per_second = 10
+max_userworkbase_per_second = 10
+max_miningshare_per_second = 100
+max_inventory_per_second = 100
+max_transaction_per_second = 100
+max_requests_per_second = 100
+dial_timeout_secs = 5
+
+[store]
+path = "$root/store"
+pplns_ttl_days = 7
+
+[stratum]
+hostname = "127.0.0.1"
+port = $stratumPort
+mode = "hydrapool"
+network = "main"
+minimum_difficulty = $minimum
+start_difficulty = $initial
+maximum_difficulty = $maximum
+ignore_difficulty = false
+regtest_scaled_difficulty = false
+difficulty_multiplier = 1.0
+wait_for_chain_sync = false
+solo_split = true
+solo_address = "$bootstrap_address"
+bootstrap_address = "$bootstrap_address"
+fee_address = "$fee_address"
+fee = $basis_points
+zmqpubhashblock = "tcp://127.0.0.1:28332"
+version_mask = "1fffe000"
+max_connections = 16
+block_submission_timeout_ms = 2000
+
+[bitcoinrpc]
+url = "http://127.0.0.1:8332/"
+
+[logging]
+console = true
+level = "info"
+stats_dir = "$root/metrics"
+
+[api]
+hostname = "127.0.0.1"
+port = $apiPort

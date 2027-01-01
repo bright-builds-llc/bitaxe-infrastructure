@@ -110,8 +110,13 @@ def check_payout(pool):
 
 def inspect_profile(config, export, network, expected, env):
     """Check the effective profile. Do not infer isolation from the export label."""
+    return parse_profile(read_private(config, 65536), export, network, expected, env)
+
+
+def parse_profile(contents, export, network, expected, env):
+    """Apply the same policy to a local draft and an installed configuration."""
     require(network in ("mainnet", "regtest"), "network")
-    cfg = tomllib.loads(read_private(config, 65536).decode())
+    cfg = tomllib.loads(contents.decode())
     pool, api = cfg["stratum"], cfg["api"]
     require(pool["network"] == ("main" if network == "mainnet" else "regtest"), "chain")
     require(
@@ -169,6 +174,12 @@ def inspect_profile(config, export, network, expected, env):
         # private solo instance has no share-chain peers to sync from.
         require(pool["wait_for_chain_sync"] is False, "share chain wait")
         require(rpc == 8332 and zmq == 28332, "mainnet endpoints")
+        # The pinned network config defaults to DNS seeds even with no dial peers.
+        require(
+            cfg["network"].get("dns_seed") is False
+            and "external_address" not in cfg["network"],
+            "peer discovery",
+        )
         require(
             not set(ports).intersection({3333, 3334, 3336, 3337}),
             "shared staging ports",
